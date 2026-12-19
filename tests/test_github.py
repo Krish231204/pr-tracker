@@ -26,16 +26,29 @@ def answers(monkeypatch):
 
 
 def page(nodes, cursor=None):
-    return {'data': {'search': {'nodes': nodes, 'pageInfo': {'hasNextPage': bool(cursor), 'endCursor': cursor}}}}
+    return {'data': {'search': {'nodes': nodes, 'issueCount': 250,
+                                'pageInfo': {'hasNextPage': bool(cursor), 'endCursor': cursor}}}}
 
 
 def test_search_reads_every_page(answers):
     queue, requests = answers
     queue += [page([{'number': 1}], cursor='abc'), page([{'number': 2}, {}])]
-    assert GitHub('secret').merged('krish') == [{'number': 1}, {'number': 2}]
+    assert GitHub('secret').merged('krish') == ([{'number': 1}, {'number': 2}], 250)
     sent = [json.loads(request.data)['variables'] for request in requests]
-    assert sent == [{'q': 'is:pr is:merged author:krish -user:krish', 'after': None},
-                    {'q': 'is:pr is:merged author:krish -user:krish', 'after': 'abc'}]
+    assert sent == [{'q': 'is:pr is:merged author:krish -user:krish sort:created-desc', 'after': None},
+                    {'q': 'is:pr is:merged author:krish -user:krish sort:created-desc', 'after': 'abc'}]
+
+
+def test_search_stops_at_the_limit(answers):
+    queue, requests = answers
+    queue += [page([{'number': 1}, {'number': 2}], cursor='abc'), page([{'number': 3}, {'number': 4}], cursor='def')]
+    assert GitHub('secret').open('krish', limit=3) == ([{'number': 1}, {'number': 2}, {'number': 3}], 250)
+    assert len(requests) == 2
+
+
+def test_unknown_user(answers):
+    answers[0].append({'data': {'user': None}, 'errors': [{'type': 'NOT_FOUND', 'message': 'Could not resolve'}]})
+    assert GitHub('secret').user('nobody') is None
 
 
 @pytest.mark.parametrize('answer, message', [

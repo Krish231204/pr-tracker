@@ -5,6 +5,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+STEPS = {
+    'conflict': 'resolve the merge conflict',
+    'failing': 'fix the failing checks',
+    'answer': 'answer',
+    'draft': 'mark it ready for review',
+    'approve_ci': 'approve the CI run',
+    'running': 'finish the checks',
+    'merge': 'merge it',
+    'review': 'review',
+    'review_again': 'review again',
+}
 CHECKS = {'SUCCESS': 'pass', 'FAILURE': 'fail', 'ERROR': 'fail', 'PENDING': 'running', 'EXPECTED': 'running'}
 
 
@@ -17,8 +28,18 @@ class Status:
     url: str
     checks: str
     waiting_on: str  # 'you', 'maintainer' or 'CI'
-    action: str
+    step: str  # a key of STEPS
     since: datetime
+    people: tuple[str, ...] = ()  # logins of those who are asked, or who asked
+    teams: tuple[str, ...] = ()
+
+    @property
+    def action(self) -> str:
+        """The next step in words, with the names of the people it is about."""
+        names = ', '.join(self.people + self.teams)
+        if self.step == 'answer':
+            return f'answer {names}'
+        return f'{STEPS[self.step]} ({names})' if names else STEPS[self.step]
 
     def days(self, now: datetime) -> int:
         """Return the number of full days since the last step."""
@@ -81,23 +102,30 @@ def get_status(pr: dict[str, Any], me: str) -> Status:
     approved = pr['reviewDecision'] == 'APPROVED' or (last is not None and last.state == 'APPROVED')
 
     since = my_last
+    people: tuple[str, ...] = ()
+    teams: tuple[str, ...] = ()
     if pr['mergeable'] == 'CONFLICTING':
-        waiting_on, action = 'you', 'resolve the merge conflict'
+        waiting_on, step = 'you', 'conflict'
     elif checks == 'fail':
-        waiting_on, action = 'you', 'fix the failing checks'
+        waiting_on, step = 'you', 'failing'
     elif last and last.at > my_last and last.state != 'APPROVED':
-        waiting_on, action, since = 'you', f'answer {last.login}', last.at
+        waiting_on, step, since, people = 'you', 'answer', last.at, (last.login,)
     elif pr['isDraft']:
-        waiting_on, action = 'you', 'mark it ready for review'
+        waiting_on, step = 'you', 'draft'
     elif checks == 'needs approval':
-        waiting_on, action = 'maintainer', 'approve the CI run'
+        waiting_on, step = 'maintainer', 'approve_ci'
     elif checks == 'running':
-        waiting_on, action = 'CI', 'finish the checks'
+        waiting_on, step = 'CI', 'running'
     elif approved:
-        waiting_on, action = 'maintainer', 'merge it'
+        waiting_on, step = 'maintainer', 'merge'
         since = max(my_last, last.at) if last else my_last
+    elif reviewers := [event.login for event in theirs if event.state]:
+        waiting_on, step, people = 'maintainer', 'review_again', (reviewers[-1],)
     else:
-        waiting_on, action = 'maintainer', _review_action(pr, theirs)
+        waiting_on, step = 'maintainer', 'review'
+        requested = [node['requestedReviewer'] or {} for node in pr['reviewRequests']['nodes']]
+        people = tuple(reviewer['login'] for reviewer in requested if 'login' in reviewer)
+        teams = tuple(reviewer['name'] for reviewer in requested if 'name' in reviewer)
     return Status(
         repo=pr['repository']['nameWithOwner'],
         number=pr['number'],
@@ -105,15 +133,8 @@ def get_status(pr: dict[str, Any], me: str) -> Status:
         url=pr['url'],
         checks=checks,
         waiting_on=waiting_on,
-        action=action,
+        step=step,
         since=since,
+        people=people,
+        teams=teams,
     )
-
-
-def _review_action(pr: dict[str, Any], theirs: list[_Event]) -> str:
-    reviewers = [event.login for event in theirs if event.state]
-    if reviewers:
-        return f'review again ({reviewers[-1]})'
-    requested = [node['requestedReviewer'] for node in pr['reviewRequests']['nodes']]
-    names = [reviewer.get('login') or reviewer.get('name') for reviewer in requested if reviewer]
-    return f'review ({", ".join(names)})' if names else 'review'

@@ -1,6 +1,11 @@
 # pr-tracker
 
 Shows your pull requests in other people's GitHub repositories, and who each one is waiting on.
+There is a web page and a command-line tool.
+
+![The web page: a tennis court with the pull requests on the side of whoever has to act next](docs/court.png)
+
+## In the terminal
 
 ```
 $ pr-tracker
@@ -20,7 +25,7 @@ Open: 4
 
 It uses GitHub's GraphQL API and has no dependencies besides Python 3.10 or later.
 
-## Install and run
+### Install and run
 
 ```bash
 pip install git+https://github.com/Krish231204/pr-tracker
@@ -61,6 +66,7 @@ Two details are easy to get wrong:
 ## Limits
 
 - It looks at the latest 30 comments, 30 reviews and 30 review threads of each pull request.
+- The web page looks at the 25 open pull requests that were updated last and the latest 200 merged ones.
 - It can't tell a question from a "thank you", so any new comment by a person counts as waiting on you.
 - GitHub search returns at most 1,000 results, so the merged count stops there.
 
@@ -71,3 +77,17 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 python -m pytest
 ```
+
+The page is a React app in `web/`. Its data comes from `api/report.py`, a small function around the same Python package.
+To run both, start each in its own terminal:
+
+```bash
+python api/report.py                  # the API on port 8000
+npm --prefix web ci && npm --prefix web run dev
+```
+
+## Deployment
+
+The repository is set up for [Vercel](https://vercel.com): import it and add one environment variable, `GITHUB_TOKEN`.
+A fine-grained token with read-only access to public repositories is enough. It stays on the server, and good answers
+are cached for five minutes.

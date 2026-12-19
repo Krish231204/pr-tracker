@@ -37,8 +37,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         github = GitHub(find_token())
         login = args.user or github.viewer()
-        merged = [pr for pr in github.merged(login) if keep(pr)]
-        statuses = [get_status(pr, login) for pr in github.open(login) if keep(pr)]
+        merged = [pr for pr in github.merged(login)[0] if keep(pr)]
+        statuses = [get_status(pr, login) for pr in github.open(login)[0] if keep(pr)]
     except GitHubError as e:
         print(f'pr-tracker: {e}', file=sys.stderr)
         return 1
