@@ -1,7 +1,7 @@
 # pr-tracker
 
 Shows your pull requests in other people's GitHub repositories, and who each one is waiting on.
-There is a web page and a command-line tool.
+There is a [web page](https://pr-tracker-bice.vercel.app) and a command-line tool.
 
 ![The web page: a tennis court with the pull requests on the side of whoever has to act next](docs/court.png)
 
