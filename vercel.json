@@ -1,13 +1,24 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
-  "installCommand": "npm ci --prefix web",
-  "buildCommand": "npm run build --prefix web",
-  "outputDirectory": "web/dist",
-  "functions": {
-    "api/report.py": {
-      "maxDuration": 30,
-      "excludeFiles": "{web/**,tests/**,docs/**}"
+  "services": {
+    "api": {
+      "root": ".",
+      "runtime": "python",
+      "entrypoint": "api.report:app",
+      "functions": {
+        "api/report.py": {
+          "maxDuration": 30,
+          "excludeFiles": "{web/**,tests/**,docs/**}"
+        }
+      }
+    },
+    "web": {
+      "root": "web",
+      "framework": "vite"
     }
-  }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "api" } },
+    { "source": "/(.*)", "destination": { "service": "web" } }
+  ]
 }

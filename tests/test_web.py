@@ -1,4 +1,7 @@
+import json
 from datetime import datetime, timezone
+from wsgiref.util import setup_testing_defaults
+from wsgiref.validate import validator
 
 import pytest
 
@@ -69,3 +72,25 @@ def test_missing_token(monkeypatch):
     code, payload = web.respond('krish')
     assert code == 500
     assert 'GITHUB_TOKEN' in payload['error']
+
+
+@pytest.mark.parametrize('method, path, query, status, cached', [
+    ('GET', '/api/report', 'user=%20krish%20', '200 OK', True),
+    ('HEAD', '/api/report', 'user=krish', '200 OK', True),
+    ('GET', '/api/report', '', '400 Bad Request', False),
+    ('GET', '/api/other', 'user=krish', '404 Not Found', False),
+    ('POST', '/api/report', 'user=krish', '405 Method Not Allowed', False),
+])
+def test_app(monkeypatch, method, path, query, status, cached):
+    monkeypatch.setattr(web, 'find_token', lambda: 'token')
+    monkeypatch.setattr(web, 'GitHub', lambda token: FakeGitHub())
+    environ = {'REQUEST_METHOD': method, 'SCRIPT_NAME': '', 'PATH_INFO': path, 'QUERY_STRING': query}
+    setup_testing_defaults(environ)
+    started = []
+    result = validator(web.app)(environ, lambda *args: started.append(args))  # checks the rules for such apps as well
+    body = b''.join(result)
+    result.close()
+    headers = dict(started[0][1])
+    assert started[0][0] == status
+    assert ('s-maxage' in headers['Cache-Control']) == cached
+    assert (body == b'') if method == 'HEAD' else json.loads(body)

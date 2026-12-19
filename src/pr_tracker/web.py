@@ -1,10 +1,14 @@
 """The data behind the web page."""
 
+import json
 import re
 import sys
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from http import HTTPStatus
 from typing import Any
+from urllib.parse import parse_qs
 
 from .github import GitHub, GitHubError, find_token
 from .report import sort_open
@@ -14,6 +18,24 @@ LOGIN = re.compile(r'[A-Za-z0-9_-]{1,39}')
 # every further page of results would keep the visitor waiting for another one to three seconds
 MAX_MERGED = 200
 MAX_OPEN = 25
+
+
+def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+    """The web application: answer ``GET /api/report?user=LOGIN`` with JSON."""
+    if environ['PATH_INFO'].rstrip('/') != '/api/report':
+        status, payload = 404, {'error': 'Not found.'}
+    elif environ['REQUEST_METHOD'] not in {'GET', 'HEAD'}:
+        status, payload = 405, {'error': 'Only GET is supported.'}
+    else:
+        status, payload = respond(parse_qs(environ.get('QUERY_STRING', '')).get('user', [''])[0].strip())
+    body = json.dumps(payload).encode()
+    start_response(f'{status} {HTTPStatus(status).phrase}', [
+        ('Content-Type', 'application/json; charset=utf-8'),
+        ('Content-Length', str(len(body))),
+        # Vercel keeps a good answer for five minutes, so repeated visits don't use up GitHub's limit
+        ('Cache-Control', 's-maxage=300, stale-while-revalidate=600' if status == 200 else 'no-store'),
+    ])
+    return [] if environ['REQUEST_METHOD'] == 'HEAD' else [body]
 
 
 def respond(login: str) -> tuple[int, dict[str, Any]]:
