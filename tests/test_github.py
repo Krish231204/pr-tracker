@@ -8,6 +8,8 @@ import pytest
 from pr_tracker import cli, github
 from pr_tracker.github import GitHub, GitHubError, find_token
 
+from .test_status import make_pr
+
 
 @pytest.fixture
 def answers(monkeypatch):
@@ -42,8 +44,62 @@ def test_search_reads_every_page(answers):
 def test_search_stops_at_the_limit(answers):
     queue, requests = answers
     queue += [page([{'number': 1}, {'number': 2}], cursor='abc'), page([{'number': 3}, {'number': 4}], cursor='def')]
-    assert GitHub('secret').open('krish', limit=3) == ([{'number': 1}, {'number': 2}, {'number': 3}], 250)
+    assert GitHub('secret').merged('krish', limit=3) == ([{'number': 1}, {'number': 2}, {'number': 3}], 250)
     assert len(requests) == 2
+
+
+def test_failing_checks_are_read_from_every_page(answers):
+    def checks(names, cursor=None):
+        return {'data': {'repository': {'pullRequest': {'commits': {'nodes': [{'commit': {'statusCheckRollup': {'contexts': {
+            'nodes': [{'name': name} for name in names],
+            'pageInfo': {'hasNextPage': bool(cursor), 'endCursor': cursor},
+        }}}}]}}}}}
+
+    queue, requests = answers
+    queue += [page([make_pr(checks='FAILURE')]), checks(['lint'], cursor='abc'), checks(['tests'])]
+    pulls, _ = GitHub('secret').open('krish')
+    assert pulls[0]['checks'] == [{'name': 'lint'}, {'name': 'tests'}]
+    assert json.loads(requests[2].data)['variables'] == {'owner': 'o', 'name': 'r', 'number': 7, 'after': 'abc'}
+
+
+def test_passing_checks_are_not_read(answers):
+    queue, requests = answers
+    queue.append(page([make_pr(), make_pr(checks=None)]))
+    assert [pull['checks'] for pull in GitHub('secret').open('krish')[0]] == [[], []]
+    assert len(requests) == 1
+
+
+def test_private_repositories_stay_private(answers):
+    queue, requests = answers
+    private = {'data': {'repository': {'isPrivate': True, 'pullRequest': {'title': 'Secret'}, 'pullRequestTemplates': []}}}
+    queue += [page([]), private, private, private]
+    web = GitHub('secret', public_only=True)
+    web.merged('krish')
+    assert json.loads(requests[0].data)['variables']['q'].endswith(' is:public')
+    assert web.pull('o/r', 7) is None
+    assert web.repository('o/r') is None
+
+
+def test_missing_repository(answers):
+    answers[0].append({'data': {'repository': None}, 'errors': [{'type': 'NOT_FOUND', 'message': 'Could not resolve'}]})
+    assert GitHub('secret').pull('o/r', 7) is None
+
+
+def test_a_hiccup_at_github_is_tried_once_more(answers):
+    queue, requests = answers
+    hiccup = {'errors': [{'message': 'Something went wrong while executing your query. Please include `1`.'}]}
+    queue += [hiccup, {'data': {'viewer': {'login': 'krish'}}}, hiccup, hiccup]
+    github = GitHub('secret')
+    assert github.viewer() == 'krish'
+    with pytest.raises(GitHubError, match='Something went wrong'):
+        github.viewer()
+    assert len(requests) == 4
+
+
+def test_unreachable_profile_page(answers):
+    answers[0].append(urllib.error.HTTPError('url', 429, 'Too Many Requests', {}, None))
+    assert GitHub('secret').profile_page('krish') is None
+    assert answers[1][0].get_header('Authorization') is None  # github.com does not get the token
 
 
 def test_unknown_user(answers):
@@ -95,3 +151,16 @@ def test_excluded_repositories_are_left_out(answers, monkeypatch, capsys):
     monkeypatch.setenv('GITHUB_TOKEN', 'secret')
     assert cli.main(['--exclude', 'A/One', '--format', 'json']) == 0
     assert json.loads(capsys.readouterr().out)['merged'] == {'total': 1, 'by_repository': {'b/two': 1}}
+
+
+def test_open_pull_requests_in_the_terminal(answers, monkeypatch, capsys):
+    drafts = [make_pr(draft=True), make_pr(), make_pr()]
+    for pull in drafts:
+        pull['repository']['nameWithOwner'] = 'PrefectHQ/prefect'
+    answers[0].extend([page([]), page([*drafts, make_pr(mergeable='CONFLICTING')])])
+    monkeypatch.setenv('GITHUB_TOKEN', 'secret')
+    assert cli.main(['--user', 'krish', '--format', 'json']) == 0
+    assert [(pull['repository'], pull['next_step']) for pull in json.loads(capsys.readouterr().out)['open']] == [
+        ('o/r', 'resolve the merge conflict'), ('PrefectHQ/prefect', 'merge or close another one first'),
+        ('PrefectHQ/prefect', 'review'), ('PrefectHQ/prefect', 'review'),
+    ]

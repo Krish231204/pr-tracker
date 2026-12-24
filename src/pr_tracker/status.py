@@ -1,9 +1,12 @@
 """Decide what each open pull request is waiting on."""
 
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
+
+from .rules import OPEN_LIMITS
 
 STEPS = {
     'conflict': 'resolve the merge conflict',
@@ -15,6 +18,7 @@ STEPS = {
     'merge': 'merge it',
     'review': 'review',
     'review_again': 'review again',
+    'place': 'merge or close another one first',
 }
 CHECKS = {'SUCCESS': 'pass', 'FAILURE': 'fail', 'ERROR': 'fail', 'PENDING': 'running', 'EXPECTED': 'running'}
 
@@ -32,6 +36,8 @@ class Status:
     since: datetime
     people: tuple[str, ...] = ()  # logins of those who are asked, or who asked
     teams: tuple[str, ...] = ()
+    failing: tuple[str, ...] = ()  # names of the failing checks
+    approved: bool = False
 
     @property
     def action(self) -> str:
@@ -44,6 +50,18 @@ class Status:
     def days(self, now: datetime) -> int:
         """Return the number of full days since the last step."""
         return max((now - self.since).days, 0)
+
+    def to_dict(self, now: datetime) -> dict[str, Any]:
+        """Return what the web page needs."""
+        return {
+            'waiting_on': self.waiting_on,
+            'step': self.step,
+            'people': self.people,
+            'teams': self.teams,
+            'failing': self.failing,
+            'approved': self.approved,
+            'days': self.days(now),
+        }
 
 
 @dataclass(frozen=True)
@@ -88,10 +106,27 @@ def _checks(commit: dict[str, Any]) -> str:
     return CHECKS.get(rollup['state'], 'none') if rollup else 'none'
 
 
+def wait_for_place(status: Status, ready: int, limit: int | None) -> Status:
+    """Correct the status of a draft that can't be marked as ready, because the repository allows no more."""
+    if status.step == 'draft' and limit is not None and ready >= limit:
+        return replace(status, waiting_on='maintainer', step='place')
+    return status
+
+
+def is_failing(check: dict[str, Any]) -> bool:
+    """Return whether a check run or a commit status has failed."""
+    return (check.get('conclusion') or check.get('state')) in {'FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE'}
+
+
 def get_status(pr: dict[str, Any], me: str) -> Status:
     """Work out who has to act next on an open pull request."""
     commit = pr['commits']['nodes'][0]['commit']
     checks = _checks(commit)
+    details = pr.get('checks', [])
+    failing = [check for check in details if is_failing(check)]
+    if checks == 'fail' and failing and any(check['isRequired'] for check in details) \
+            and not any(check['isRequired'] for check in failing):
+        checks = 'pass'  # the repository says which checks it requires, and all of those are fine
     events = sorted(_events(pr), key=lambda event: event.at)
     mine = [event.at for event in events if _same(event.login, me)] + [parse_time(pr['createdAt'])]
     if _same((commit['author']['user'] or {}).get('login', ''), me):
@@ -137,4 +172,14 @@ def get_status(pr: dict[str, Any], me: str) -> Status:
         since=since,
         people=people,
         teams=teams,
+        failing=tuple(check.get('name') or check['context'] for check in failing),
+        approved=approved,
     )
+
+
+def get_statuses(pulls: Sequence[dict[str, Any]], me: str) -> list[Status]:
+    """Work out the status of all open pull requests of one person."""
+    ready = Counter(pull['repository']['nameWithOwner'] for pull in pulls if not pull['isDraft'])
+    names = [pull['repository']['nameWithOwner'] for pull in pulls]
+    return [wait_for_place(get_status(pull, me), ready[name], OPEN_LIMITS.get(name.lower()))
+            for name, pull in zip(names, pulls, strict=True)]

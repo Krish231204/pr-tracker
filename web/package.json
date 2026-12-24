@@ -9,8 +9,10 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@fontsource-variable/mona-sans": "^5.3.1",
+    "@fontsource-variable/wix-madefor-display": "^5.3.1",
+    "@fontsource-variable/wix-madefor-text": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",
+    "dompurify": "^3.5.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

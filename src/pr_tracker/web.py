@@ -10,40 +10,70 @@ from http import HTTPStatus
 from typing import Any
 from urllib.parse import parse_qs
 
+from .badges import get_badges, read_profile
+from .details import activity, describe_pull, describe_repository, person
 from .github import GitHub, GitHubError, find_token
 from .report import sort_open
-from .status import Status, get_status
+from .rules import OPEN_LIMITS
+from .status import Status, get_statuses, parse_time
 
 LOGIN = re.compile(r'[A-Za-z0-9_-]{1,39}')
+REPOSITORY = re.compile(r'[A-Za-z0-9_-]{1,39}/[A-Za-z0-9_.-]{1,100}')
+NUMBER = re.compile(r'[1-9][0-9]{0,8}')
 # every further page of results would keep the visitor waiting for another one to three seconds
 MAX_MERGED = 200
 MAX_OPEN = 25
+MAX_ACTIVITY = 20
+# how long Vercel keeps a good answer, in seconds, so that repeated visits don't use up GitHub's limit
+KEEP = {'report': 300, 'badges': 900, 'pull': 120, 'repository': 1800}
 
 
 def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
-    """The web application: answer ``GET /api/report?user=LOGIN`` with JSON."""
-    if environ['PATH_INFO'].rstrip('/') != '/api/report':
+    """The web application: answer the questions of the page with JSON."""
+    prefix, _, name = environ['PATH_INFO'].rstrip('/').rpartition('/')
+    if prefix != '/api' or name not in KEEP:
         status, payload = 404, {'error': 'Not found.'}
     elif environ['REQUEST_METHOD'] not in {'GET', 'HEAD'}:
         status, payload = 405, {'error': 'Only GET is supported.'}
     else:
-        status, payload = respond(parse_qs(environ.get('QUERY_STRING', '')).get('user', [''])[0].strip())
+        query = parse_qs(environ.get('QUERY_STRING', ''))
+        status, payload = respond(name, {key: values[0].strip() for key, values in query.items()})
     body = json.dumps(payload).encode()
+    keep = f's-maxage={KEEP[name]}, stale-while-revalidate={2 * KEEP[name]}' if status == 200 else 'no-store'
     start_response(f'{status} {HTTPStatus(status).phrase}', [
         ('Content-Type', 'application/json; charset=utf-8'),
         ('Content-Length', str(len(body))),
-        # Vercel keeps a good answer for five minutes, so repeated visits don't use up GitHub's limit
-        ('Cache-Control', 's-maxage=300, stale-while-revalidate=600' if status == 200 else 'no-store'),
+        ('Cache-Control', keep),
     ])
     return [] if environ['REQUEST_METHOD'] == 'HEAD' else [body]
 
 
-def respond(login: str) -> tuple[int, dict[str, Any]]:
-    """Return the HTTP status and the JSON body for a GitHub login."""
-    if not LOGIN.fullmatch(login):
-        return 400, {'error': 'That is not a valid GitHub username.'}
+def respond(name: str, params: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    """Return the HTTP status and the JSON body for a question."""
+    login, repository, number = (params.get(key, '') for key in ('user', 'repo', 'number'))
+    if name in {'report', 'badges'}:
+        if not LOGIN.fullmatch(login):
+            return 400, {'error': 'That is not a valid GitHub username.'}
+        missing = f'GitHub has no user called {login}. Check the spelling.'
+    else:
+        if not REPOSITORY.fullmatch(repository):
+            return 400, {'error': 'Write the repository as owner/name.'}
+        if name == 'pull' and not NUMBER.fullmatch(number):
+            return 400, {'error': 'That is not a valid pull request number.'}
+        what = f'pull request {repository}#{number}' if name == 'pull' else f'repository called {repository}'
+        missing = f'GitHub has no public {what}. Check the spelling.'
+    now = datetime.now(timezone.utc)
     try:
-        payload = build_payload(GitHub(find_token()), login, datetime.now(timezone.utc))
+        github = GitHub(find_token(), public_only=True)
+        if name == 'report':
+            payload = build_report(github, login, now)
+        elif name == 'badges':
+            payload = build_badges(github, login)
+        elif name == 'pull':
+            payload = build_pull(github, repository, int(number), now)
+        else:
+            found = github.repository(repository)
+            payload = found and describe_repository(found)
     except GitHubError as e:
         print(f'pr-tracker: {e}', file=sys.stderr)  # the visitor gets no details
         if e.kind == 'NO_TOKEN':
@@ -51,13 +81,11 @@ def respond(login: str) -> tuple[int, dict[str, Any]]:
         if e.kind == 'RATE_LIMITED':
             return 503, {'error': 'GitHub is limiting requests right now. Try again in a few minutes.'}
         return 502, {'error': 'GitHub did not answer. Try again in a moment.'}
-    if payload is None:
-        return 404, {'error': f'GitHub has no user called {login}. Check the spelling.'}
-    return 200, payload
+    return (200, payload) if payload else (404, {'error': missing})
 
 
-def build_payload(github: GitHub, login: str, now: datetime) -> dict[str, Any] | None:
-    """Collect everything the page shows, or return ``None`` if the user does not exist."""
+def build_report(github: GitHub, login: str, now: datetime) -> dict[str, Any] | None:
+    """Collect a user's pull requests, or return ``None`` if the user does not exist."""
     with ThreadPoolExecutor(max_workers=3) as pool:
         user_future = pool.submit(github.user, login)
         merged_future = pool.submit(github.merged, login, MAX_MERGED)
@@ -66,29 +94,75 @@ def build_payload(github: GitHub, login: str, now: datetime) -> dict[str, Any] |
             return None
         merged, merged_total = merged_future.result()
         open_prs, open_total = open_future.result()
+    by_number = {(pull['repository']['nameWithOwner'], pull['number']): pull for pull in open_prs}
+    latest = sorted((item for pull in open_prs for item in activity(pull, login)),
+                    key=lambda item: parse_time(item['at']), reverse=True)
+    repositories = {pull['repository']['nameWithOwner']: {
+        'avatar': pull['repository']['owner']['avatarUrl'],
+        'discussions': pull['repository']['hasDiscussionsEnabled'],
+        'limit': OPEN_LIMITS.get(pull['repository']['nameWithOwner'].lower()),
+    } for pull in [*merged, *open_prs]}
     return {
         'user': {'login': user['login'], 'name': user['name'] or user['login'], 'avatar': user['avatarUrl']},
         'merged': {
             'total': merged_total,
-            'items': [{'repository': pr['repository']['nameWithOwner'], 'month': pr['mergedAt'][:7]} for pr in merged],
+            'items': [{'repository': pull['repository']['nameWithOwner'], 'number': pull['number'],
+                       'title': pull['title'], 'at': pull['mergedAt'], 'by': person(pull['mergedBy'])}
+                      for pull in merged],
         },
         'open': {
             'total': open_total,
-            'items': [_to_dict(status, now) for status in sort_open([get_status(pr, login) for pr in open_prs])],
+            'items': [_to_dict(status, by_number[status.repo, status.number], now)
+                      for status in sort_open(get_statuses(open_prs, login))],
         },
-        'month': now.strftime('%Y-%m'),
+        'activity': latest[:MAX_ACTIVITY],
+        'repositories': repositories,
+        'checked': now.isoformat(timespec='seconds'),
     }
 
 
-def _to_dict(status: Status, now: datetime) -> dict[str, Any]:
+def _to_dict(status: Status, pull: dict[str, Any], now: datetime) -> dict[str, Any]:
+    return {'repository': status.repo, 'number': status.number, 'title': status.title, 'draft': pull['isDraft'],
+            'updated': pull['updatedAt'], **status.to_dict(now)}
+
+
+def build_badges(github: GitHub, login: str) -> dict[str, Any] | None:
+    """Collect a user's achievements and what is missing for the next ones."""
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        user_future = pool.submit(github.user, login)
+        counts_future = pool.submit(github.counts, login)
+        coauthored_future = pool.submit(github.coauthored, login, MAX_MERGED)
+        profile_future = pool.submit(github.profile_page, login)
+        if user_future.result() is None:
+            return None
+        user, profile = counts_future.result(), profile_future.result()
+        coauthored, merged = coauthored_future.result()
+    starred = next(iter(user['repositories']['nodes']), None)
+    numbers = {
+        'pull-shark': merged,
+        'pair-extraordinaire': coauthored,
+        'galaxy-brain': user['repositoryDiscussionComments']['totalCount'],
+        'starstruck': starred['stargazerCount'] if starred else 0,
+    }
+    earned = read_profile(profile, numbers)
     return {
-        'repository': status.repo,
-        'number': status.number,
-        'title': status.title,
-        'url': status.url,
-        'waiting_on': status.waiting_on,
-        'step': status.step,
-        'people': status.people,
-        'teams': status.teams,
-        'days': status.days(now),
+        'readable': earned is not None,
+        'badges': get_badges(earned, numbers),
+        'top_repository': starred and starred['nameWithOwner'],
+        'developer_program': user['isDeveloperProgramMember'],
     }
+
+
+def build_pull(github: GitHub, repository: str, number: int, now: datetime) -> dict[str, Any] | None:
+    """Collect everything about one pull request."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pull_future = pool.submit(github.pull, repository, number)
+        checks_future = pool.submit(github.checks, repository, number)
+        if (pull := pull_future.result()) is None:
+            checks_future.exception()  # there is nothing to check, so its error does not matter
+            return None
+        checks = checks_future.result()
+    ready = 0
+    if pull['isDraft'] and pull['author'] and repository.lower() in OPEN_LIMITS:
+        ready = github.count_ready(pull['author']['login'], repository)
+    return describe_pull(pull, checks, ready, now)

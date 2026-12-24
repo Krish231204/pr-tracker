@@ -8,7 +8,7 @@ from typing import Any
 
 from .github import GitHub, GitHubError, find_token
 from .report import to_json, to_markdown, to_text
-from .status import get_status
+from .status import get_statuses
 
 FORMATS = {'text': to_text, 'markdown': to_markdown, 'json': to_json}
 
@@ -38,7 +38,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         github = GitHub(find_token())
         login = args.user or github.viewer()
         merged = [pr for pr in github.merged(login)[0] if keep(pr)]
-        statuses = [get_status(pr, login) for pr in github.open(login)[0] if keep(pr)]
+        statuses = get_statuses([pr for pr in github.open(login)[0] if keep(pr)], login)
     except GitHubError as e:
         print(f'pr-tracker: {e}', file=sys.stderr)
         return 1

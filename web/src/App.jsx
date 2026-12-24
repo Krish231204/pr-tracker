@@ -1,93 +1,131 @@
-import { GithubLogoIcon } from '@phosphor-icons/react/dist/csr/GithubLogo';
-import { useEffect, useState } from 'react';
-import Court from './Court.jsx';
-import Rules from './Rules.jsx';
-import Scoreboard from './Scoreboard.jsx';
-import Terminal from './Terminal.jsx';
-import { describeResult } from './phrases.js';
+import { GitPullRequestIcon } from '@phosphor-icons/react/dist/csr/GitPullRequest';
+import { useEffect, useMemo, useState } from 'react';
+import { AddressProvider, Link, useAddress } from './address.jsx';
+import { useApi } from './api.js';
+import Badges from './Badges.jsx';
+import Landing, { UserForm } from './Landing.jsx';
+import Overview from './Overview.jsx';
+import { Avatar, Problem, Skeleton } from './parts.jsx';
+import Pull from './Pull.jsx';
+import Repositories from './Repositories.jsx';
+import Repository from './Repository.jsx';
+import { recall, startVisit, useAside } from './storage.js';
 
-// What a first-time visitor sees. The left-out repository is a private side project, not a contribution.
-const EXAMPLE = { user: 'Krish231204', leaveOut: ['KaushikVipransh/bg-remover-client'] };
+// The example account also worked on a friend's private project. That is not open source, so it is left out.
+const LEFT_OUT = { krish231204: ['KaushikVipransh/bg-remover-client'] };
 
-function readAddress() {
-  const params = new URLSearchParams(window.location.search);
-  const user = params.get('user') || EXAMPLE.user;
-  const isExample = user.toLowerCase() === EXAMPLE.user.toLowerCase();
-  return { user, leaveOut: isExample ? EXAMPLE.leaveOut : [] };
+function leaveOut(report) {
+  const names = LEFT_OUT[report.user.login.toLowerCase()];
+  if (!names) return report;
+  const keep = (pull) => !names.includes(pull.repository);
+  const drop = (part) => ({ total: part.total - part.items.filter((pull) => !keep(pull)).length, items: part.items.filter(keep) });
+  const repositories = Object.fromEntries(Object.entries(report.repositories).filter(([name]) => !names.includes(name)));
+  return { ...report, merged: drop(report.merged), open: drop(report.open), repositories };
 }
 
-export default function App() {
-  const [address, setAddress] = useState(readAddress);
-  const [input, setInput] = useState(address.user);
-  const [result, setResult] = useState({ user: null, report: null, error: null });
-  const loading = result.user !== address.user;
+const TABS = [['overview', 'Overview'], ['badges', 'Badges'], ['repositories', 'Repositories']];
+const TITLES = { overview: 'Overview', badges: 'Badges', repositories: 'Repositories' };
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const finish = (outcome) => setResult({ user: address.user, report: null, error: null, ...outcome });
-    fetch(`/api/report?user=${encodeURIComponent(address.user)}`, { signal: controller.signal })
-      .then(async (response) => {
-        const data = await response.json();
-        finish(response.ok ? { report: data } : { error: data.error });
-      })
-      .catch((error) => {
-        if (error.name !== 'AbortError') finish({ error: 'The report did not load. Check your connection and try again.' });
-      });
-    return () => controller.abort();
-  }, [address]);
+function Switch({ user }) {
+  const own = recall('user');
+  return (
+    <div id="switch" popover="auto">
+      <UserForm label={own ? 'Show another GitHub user' : 'Your GitHub username'} button="Show" own={!own} />
+      {own && own.toLowerCase() !== user.toLowerCase() && <p><Link to={{ user: own, view: 'overview' }}>Back to {own}</Link></p>}
+    </div>
+  );
+}
 
-  useEffect(() => {
-    const onBack = () => {
-      const next = readAddress();
-      setAddress(next);
-      setInput(next.user);
-    };
-    window.addEventListener('popstate', onBack);
-    return () => window.removeEventListener('popstate', onBack);
-  }, []);
+function Header({ user, avatar, view }) {
+  const current = view === 'repository' ? 'repositories' : view;
+  return (
+    <header className="top">
+      <Link className="wordmark" to={{ user: recall('user') ?? '', view: 'overview' }}><GitPullRequestIcon size={22} weight="bold" aria-hidden="true" />pr-tracker</Link>
+      {user && (
+        <nav aria-label="Views">
+          {TABS.map(([key, label]) => <Link key={key} to={{ view: key }} aria-current={current === key ? 'page' : undefined}>{label}</Link>)}
+        </nav>
+      )}
+      {user && (
+        <>
+          <button type="button" className="account" popoverTarget="switch"><Avatar src={avatar} size={28} /><span>{user}</span></button>
+          <Switch key={user} user={user} />
+        </>
+      )}
+    </header>
+  );
+}
 
-  function handleSubmit(event) {
-    event.preventDefault();
-    const user = input.trim().replace(/^@/, '');
-    if (!user) return;
-    window.history.pushState(null, '', `?user=${encodeURIComponent(user)}`);
-    setResult((previous) => ({ ...previous, user: null }));
-    setAddress(readAddress());
+function UserPages({ address }) {
+  const { user, view } = address;
+  const answer = useApi('report', { user });
+  const badges = useApi('badges', { user });
+  const report = useMemo(() => answer.data && leaveOut(answer.data), [answer.data]);
+  const [isAside, toggleAside] = useAside(user);
+  const [since] = useState(() => {
+    const previous = startVisit(user);
+    return previous === null ? null : new Date(previous);
+  });
+  const isMe = (login) => recall('user')?.toLowerCase() === login.toLowerCase();
+
+  function page() {
+    if (view === 'pull') {
+      const listed = report?.open.items.find((pull) => pull.repository === address.repo && pull.number === address.number);
+      const aside = () => listed && { active: isAside(listed), toggle: () => toggleAside(listed) };
+      return <Pull key={`${address.repo}${address.number}`} repo={address.repo} number={address.number} since={since} isMe={isMe} aside={aside} />;
+    }
+    if (view === 'repository') return <Repository key={address.repo} repo={address.repo} report={report} isMe={isMe(user)} />;
+    if (answer.error) {
+      return (
+        <Problem text={answer.error} retry={answer.wrong ? null : answer.retry}>
+          {answer.wrong && <UserForm label="GitHub username" button="Show" own={isMe(user)} />}
+        </Problem>
+      );
+    }
+    if (!report) return <Skeleton rows={6} />;
+    if (view === 'badges') return <Badges report={report} badges={badges} isMe={isMe(user)} />;
+    if (view === 'repositories') return <Repositories report={report} />;
+    return <Overview report={report} badges={badges} since={since} isMe={isMe(user)} isAside={isAside} />;
   }
-
-  const report = loading ? null : result.report;
-  const error = loading ? null : result.error;
-  const headline = report
-    ? describeResult(report)
-    : { side: null, title: error ? 'Out.' : 'Whose court is the ball in?', text: error ?? `Looking up ${address.user}…` };
 
   return (
     <>
-      <header className="top">
-        <a className="wordmark" href="/"><img src="/ball.svg" alt="" width="22" height="22" />pr-tracker</a>
-        <a className="source" href="https://github.com/Krish231204/pr-tracker"><GithubLogoIcon size={20} weight="fill" />Source</a>
-      </header>
-      <main>
-        <div className="intro">
-          <div aria-live="polite">
-            <h1>{headline.title}</h1>
-            <p>{headline.text}</p>
-          </div>
-          <form onSubmit={handleSubmit}>
-            <label htmlFor="user">GitHub username</label>
-            <div className="field">
-              <input id="user" value={input} onChange={(event) => setInput(event.target.value)} maxLength={40}
-                autoComplete="off" autoCapitalize="none" spellCheck="false" aria-invalid={Boolean(error)} />
-              <button type="submit">Check</button>
-            </div>
-          </form>
-        </div>
-        <Court key={address.user} report={report} side={headline.side} loading={loading} />
-        {report && report.merged.total > 0 && <Scoreboard report={report} leaveOut={address.leaveOut} />}
-        <Rules />
-        <Terminal />
-      </main>
-      <footer>Made by <a href="https://github.com/Krish231204">Krish</a></footer>
+      <Header user={report?.user.login ?? user} avatar={report?.user.avatar} view={view} />
+      <main>{page()}</main>
     </>
+  );
+}
+
+function Pages() {
+  const { address } = useAddress();
+  const { user, view, repo, number } = address;
+  useEffect(() => {
+    const name = { pull: `${repo}#${number}`, repository: repo }[view] ?? TITLES[view];
+    document.title = user ? `${name} · ${user} · pr-tracker` : 'pr-tracker: keep up with your open-source work';
+  }, [user, view, repo, number]);
+  if (user) return <UserPages key={user.toLowerCase()} address={address} />;
+  if (view === 'pull' || view === 'repository') {
+    return (
+      <>
+        <Header />
+        <main>
+          {view === 'pull'
+            ? <Pull repo={repo} number={number} since={null} isMe={() => false} aside={() => null} />
+            : <Repository repo={repo} report={null} isMe={false} />}
+        </main>
+      </>
+    );
+  }
+  return <><Header /><Landing /></>;
+}
+
+export default function App() {
+  return (
+    <AddressProvider>
+      <Pages />
+      <footer>
+        <p>Made by <a href="https://github.com/Krish231204">Krish</a>. The code is <a href="https://github.com/Krish231204/pr-tracker">on GitHub</a>, with a version for the terminal.</p>
+      </footer>
+    </AddressProvider>
   );
 }

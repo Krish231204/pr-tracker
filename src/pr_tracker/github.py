@@ -5,6 +5,7 @@ import os
 import subprocess
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 API_URL = 'https://api.github.com/graphql'
@@ -18,7 +19,39 @@ query($q: String!, $after: String) {
   search(query: $q, type: ISSUE, first: 100, after: $after) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { number title url mergedAt repository { nameWithOwner } } }
+    nodes {
+      ... on PullRequest {
+        number title url mergedAt
+        mergedBy { __typename login avatarUrl(size: 80) }
+        repository { nameWithOwner hasDiscussionsEnabled owner { avatarUrl(size: 80) } }
+      }
+    }
+  }
+}
+'''
+
+# everything that status.get_status needs
+STATUS_FRAGMENT = '''
+fragment Status on PullRequest {
+  number title url isDraft createdAt updatedAt mergeable reviewDecision
+  repository { nameWithOwner hasDiscussionsEnabled owner { avatarUrl(size: 80) } }
+  reviewRequests(first: 10) {
+    nodes { requestedReviewer { ... on User { login } ... on Team { name } } }
+  }
+  reviews(last: 30) { nodes { state submittedAt author { __typename login } } }
+  comments(last: 30) { nodes { createdAt author { __typename login } } }
+  reviewThreads(last: 30) {
+    nodes { comments(last: 10) { nodes { createdAt author { __typename login } } } }
+  }
+  commits(last: 1) {
+    nodes {
+      commit {
+        committedDate
+        author { user { login } }
+        statusCheckRollup { state }
+        checkSuites(first: 50) { nodes { conclusion } }
+      }
+    }
   }
 }
 '''
@@ -30,28 +63,138 @@ query($q: String!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
-        number title url isDraft createdAt mergeable reviewDecision
-        repository { nameWithOwner }
-        reviewRequests(first: 10) {
-          nodes { requestedReviewer { ... on User { login } ... on Team { name } } }
+        ...Status
+        latestComments: comments(last: 5) { nodes { ...Remark } }
+        latestReviews: reviews(last: 5) {
+          nodes { state submittedAt url bodyText author { __typename login avatarUrl(size: 80) } }
         }
-        reviews(last: 30) { nodes { state submittedAt author { __typename login } } }
-        comments(last: 30) { nodes { createdAt author { __typename login } } }
-        reviewThreads(last: 30) {
-          nodes { comments(last: 10) { nodes { createdAt author { __typename login } } } }
-        }
-        commits(last: 1) {
-          nodes {
-            commit {
-              committedDate
-              author { user { login } }
-              statusCheckRollup { state }
-              checkSuites(first: 50) { nodes { conclusion } }
+        latestThreads: reviewThreads(last: 5) { nodes { comments(last: 3) { nodes { ...ThreadRemark } } } }
+      }
+    }
+  }
+}
+fragment Remark on IssueComment { createdAt url bodyText author { __typename login avatarUrl(size: 80) } }
+fragment ThreadRemark on PullRequestReviewComment {
+  createdAt url bodyText author { __typename login avatarUrl(size: 80) }
+}
+''' + STATUS_FRAGMENT
+
+CHECKS_QUERY = '''
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    name conclusion status detailsUrl isRequired(pullRequestNumber: $number)
+                  }
+                  ... on StatusContext {
+                    context state targetUrl isRequired(pullRequestNumber: $number)
+                  }
+                }
+              }
             }
           }
         }
       }
     }
+  }
+}
+'''
+
+PULL_QUERY = '''
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    isPrivate
+    pullRequest(number: $number) {
+      ...Status
+      state mergedAt closedAt bodyHTML additions deletions changedFiles
+      author { ...Person }
+      mergedBy { ...Person }
+      milestone { title url dueOn }
+      files(first: 100) { nodes { path additions deletions } }
+      closingIssuesReferences(first: 5) { nodes { number title url } }
+      conversation: comments(last: 50) { nodes { createdAt url bodyHTML author { ...Person } } }
+      reviewed: reviews(last: 50) { nodes { state submittedAt url bodyHTML author { ...Person } } }
+      threads: reviewThreads(last: 50) {
+        nodes {
+          isResolved path line
+          comments(first: 20) { nodes { createdAt url bodyHTML author { ...Person } } }
+        }
+      }
+      pushed: commits(last: 30) { nodes { commit { committedDate messageHeadline url } } }
+    }
+  }
+}
+fragment Person on Actor { __typename login avatarUrl(size: 80) }
+''' + STATUS_FRAGMENT
+
+REPOSITORY_QUERY = '''
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner isPrivate url description stargazerCount hasDiscussionsEnabled
+    owner { avatarUrl(size: 160) }
+    primaryLanguage { name }
+    contributingGuidelines { url body }
+    isSecurityPolicyEnabled securityPolicyUrl
+    codeOfConduct { url }
+    latestRelease { name tagName publishedAt url }
+    milestones(states: OPEN, first: 3, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes { title url dueOn progressPercentage }
+    }
+    openPulls: pullRequests(states: OPEN, first: 8, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      totalCount
+      nodes { number title url isDraft updatedAt author { __typename login avatarUrl(size: 80) } }
+    }
+    mergedPulls: pullRequests(states: MERGED, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes {
+        createdAt mergedAt authorAssociation
+        author { __typename login }
+        mergedBy { __typename login avatarUrl(size: 80) }
+      }
+    }
+    starters: issues(
+      states: OPEN, first: 5, labels: ["good first issue", "help wanted"],
+      orderBy: {field: UPDATED_AT, direction: DESC}
+    ) { totalCount nodes { number title url } }
+  }
+}
+'''
+
+# asked separately, because GitHub often fails to answer when it is combined with the contributing guide
+TEMPLATES_QUERY = '''
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { isPrivate pullRequestTemplates { filename body } }
+}
+'''
+
+OPEN_COUNT_QUERY = 'query($q: String!) { search(query: $q, type: ISSUE) { issueCount } }'
+
+COUNTS_QUERY = '''
+query($login: String!) {
+  user(login: $login) {
+    isDeveloperProgramMember
+    repositoryDiscussionComments(onlyAnswers: true) { totalCount }
+    repositories(
+      first: 1, ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC,
+      orderBy: {field: STARGAZERS, direction: DESC}
+    ) { nodes { nameWithOwner stargazerCount } }
+  }
+}
+'''
+
+COAUTHORED_QUERY = '''
+query($q: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { mergeCommit { authors { totalCount } } } }
   }
 }
 '''
@@ -81,11 +224,20 @@ def find_token() -> str:
 class GitHub:
     """A small client for the queries this tool needs."""
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, *, public_only: bool = False) -> None:
         self._token = token
+        self._public_only = public_only  # a web page must not show what only the owner of the token may see
 
     def query(self, query: str, **variables: Any) -> dict[str, Any]:
         """Run one GraphQL query and return its data."""
+        try:
+            return self._send(query, variables)
+        except GitHubError as e:
+            if not str(e).startswith('Something went wrong while executing your query'):
+                raise
+            return self._send(query, variables)  # a hiccup on GitHub's side, which is usually gone the next time
+
+    def _send(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         request = urllib.request.Request(
             API_URL,
             data=json.dumps({'query': query, 'variables': variables}).encode(),
@@ -132,10 +284,84 @@ class GitHub:
                 return nodes[:limit], page['issueCount']
             after = page['pageInfo']['endCursor']
 
+    def _find(self, query: str, words: str, limit: int | None) -> tuple[list[dict[str, Any]], int]:
+        return self._search(query, f'is:pr {words}{" is:public" if self._public_only else ""}', limit)
+
     def merged(self, login: str, limit: int | None = None) -> tuple[list[dict[str, Any]], int]:
         """Return the merged pull requests in other people's repositories, newest first, and their total number."""
-        return self._search(MERGED_QUERY, f'is:pr is:merged author:{login} -user:{login} sort:created-desc', limit)
+        return self._find(MERGED_QUERY, f'is:merged author:{login} -user:{login} sort:created-desc', limit)
 
     def open(self, login: str, limit: int | None = None) -> tuple[list[dict[str, Any]], int]:
         """Return the open pull requests in other people's repositories, last updated first, and their total number."""
-        return self._search(OPEN_QUERY, f'is:pr is:open author:{login} -user:{login} sort:updated-desc', limit)
+        pulls, total = self._find(OPEN_QUERY, f'is:open author:{login} -user:{login} sort:updated-desc', limit)
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            for pull, checks in zip(pulls, pool.map(self._checks_if_failing, pulls), strict=True):
+                pull['checks'] = checks
+        return pulls, total
+
+    def _checks_if_failing(self, pull: dict[str, Any]) -> list[dict[str, Any]]:
+        rollup = pull['commits']['nodes'][0]['commit']['statusCheckRollup']
+        if rollup is None or rollup['state'] not in {'FAILURE', 'ERROR'}:
+            return []
+        return self.checks(pull['repository']['nameWithOwner'], pull['number'])
+
+    def checks(self, repository: str, number: int) -> list[dict[str, Any]]:
+        """Return every check of the last commit of a pull request."""
+        owner, name = repository.split('/')
+        nodes: list[dict[str, Any]] = []
+        after = None
+        while True:
+            data = self.query(CHECKS_QUERY, owner=owner, name=name, number=number, after=after)
+            rollup = data['repository']['pullRequest']['commits']['nodes'][0]['commit']['statusCheckRollup']
+            if rollup is None:
+                return nodes
+            nodes += rollup['contexts']['nodes']
+            if not rollup['contexts']['pageInfo']['hasNextPage']:
+                return nodes
+            after = rollup['contexts']['pageInfo']['endCursor']
+
+    def pull(self, repository: str, number: int) -> dict[str, Any] | None:
+        """Return one pull request with its conversation, or ``None`` if there is none that may be shown."""
+        found = self._repository(PULL_QUERY, repository, number=number)
+        return found and found['pullRequest']
+
+    def repository(self, repository: str) -> dict[str, Any] | None:
+        """Return a repository with its rules and recent work, or ``None`` if there is none that may be shown."""
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            found_future = pool.submit(self._repository, REPOSITORY_QUERY, repository)
+            templates_future = pool.submit(self._repository, TEMPLATES_QUERY, repository)
+            found, templates = found_future.result(), templates_future.result()
+        return found and {**found, 'pullRequestTemplates': (templates or {}).get('pullRequestTemplates')}
+
+    def count_ready(self, login: str, repository: str) -> int:
+        """Count a user's open pull requests in a repository that are not drafts."""
+        words = f'is:pr is:open draft:false author:{login} repo:{repository}'
+        return self.query(OPEN_COUNT_QUERY, q=words)['search']['issueCount']
+
+    def _repository(self, query: str, repository: str, **variables: Any) -> dict[str, Any] | None:
+        owner, name = repository.split('/')
+        try:
+            found = self.query(query, owner=owner, name=name, **variables)['repository']
+        except GitHubError as e:
+            if e.kind == 'NOT_FOUND':
+                return None
+            raise
+        return None if found is None or (self._public_only and found['isPrivate']) else found
+
+    def counts(self, login: str) -> dict[str, Any]:
+        """Return the numbers behind a user's achievements."""
+        return self.query(COUNTS_QUERY, login=login)['user']
+
+    def coauthored(self, login: str, limit: int) -> tuple[int, int]:
+        """Return how many of the latest merged pull requests have more than one author, and how many are merged."""
+        pulls, total = self._find(COAUTHORED_QUERY, f'is:merged author:{login} sort:created-desc', limit)
+        return sum((pull['mergeCommit'] or {'authors': {'totalCount': 0}})['authors']['totalCount'] > 1 for pull in pulls), total
+
+    def profile_page(self, login: str) -> str | None:
+        """Return the public profile page, the only place that lists achievements, or ``None`` if it is not available."""
+        request = urllib.request.Request(f'https://github.com/{login}', headers={'User-Agent': 'pr-tracker'})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.read().decode('utf-8', 'replace')
+        except (urllib.error.URLError, TimeoutError):
+            return None

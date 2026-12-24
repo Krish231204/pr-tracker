@@ -1,4 +1,5 @@
-import '@fontsource-variable/mona-sans/wdth.css';
+import '@fontsource-variable/wix-madefor-display';
+import '@fontsource-variable/wix-madefor-text';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import './styles.css';

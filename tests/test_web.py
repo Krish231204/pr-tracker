@@ -8,15 +8,24 @@ import pytest
 from pr_tracker import web
 from pr_tracker.github import GitHubError
 
+from .test_badges import PROFILE
+from .test_details import face, make_details, make_repository, said
 from .test_status import make_pr
 
 NOW = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
 USER = {'login': 'krish', 'name': None, 'avatarUrl': 'https://avatars.example/1'}
 
 
+def listed(repository='o/r', number=7, said_last=(), **options):
+    pull = {**make_pr(**options), 'number': number, 'latestComments': {'nodes': list(said_last)},
+            'latestReviews': {'nodes': []}, 'latestThreads': {'nodes': []}}
+    pull['repository']['nameWithOwner'] = repository
+    return pull
+
+
 class FakeGitHub:
-    def __init__(self, user=USER, error=None):
-        self._user, self._error = user, error
+    def __init__(self, user=USER, error=None, open_pulls=(), page=PROFILE, found=True):
+        self._user, self._error, self._open, self._page, self._found = user, error, open_pulls, page, found
 
     def user(self, login):
         if self._error:
@@ -24,42 +33,103 @@ class FakeGitHub:
         return self._user
 
     def merged(self, login, limit):
-        return [{'repository': {'nameWithOwner': 'a/one'}, 'mergedAt': '2026-11-30T23:59:00Z'}], 512
+        repository = {'nameWithOwner': 'a/one', 'hasDiscussionsEnabled': False, 'owner': {'avatarUrl': 'https://avatars.example/a'}}
+        return [{'number': 1, 'title': 'Add it', 'repository': repository, 'mergedAt': '2026-11-30T23:59:00Z',
+                 'mergedBy': face('ann')}], 512
 
     def open(self, login, limit):
-        return [make_pr(requested=[{'login': 'ann'}, {'name': 'core'}]), make_pr(checks='FAILURE')], 2
+        return list(self._open), len(self._open)
+
+    def counts(self, login):
+        return {'isDeveloperProgramMember': True, 'repositoryDiscussionComments': {'totalCount': 1}, 'repositories': {'nodes': []}}
+
+    def coauthored(self, login, limit):
+        return 3, 31
+
+    def profile_page(self, login):
+        return self._page
+
+    def pull(self, repository, number):
+        if self._error:
+            raise self._error
+        return make_details() if self._found else None
+
+    def checks(self, repository, number):
+        if not self._found:
+            raise GitHubError('no such pull request', 'NOT_FOUND')
+        return []
+
+    def count_ready(self, login, repository):
+        return 0
+
+    def repository(self, repository):
+        if self._error:
+            raise self._error
+        return make_repository() if self._found else None
 
 
-def test_payload():
-    payload = web.build_payload(FakeGitHub(), 'krish', NOW)
-    assert payload['user'] == {'login': 'krish', 'name': 'krish', 'avatar': 'https://avatars.example/1'}
-    assert payload['merged'] == {'total': 512, 'items': [{'repository': 'a/one', 'month': '2026-11'}]}
-    assert payload['month'] == '2026-12'
-    assert [(pr['waiting_on'], pr['step']) for pr in payload['open']['items']] == [
-        ('you', 'failing'), ('maintainer', 'review'),
-    ]
-    assert payload['open']['items'][1] == {
-        'repository': 'o/r', 'number': 7, 'title': 'Fix it', 'url': 'https://github.com/o/r/pull/7',
-        'waiting_on': 'maintainer', 'step': 'review', 'people': ('ann',), 'teams': ('core',), 'days': 3,
-    }
+@pytest.fixture
+def serve(monkeypatch):
+    """Answer with the given GitHub instead of the real one."""
+    def use(github):
+        monkeypatch.setattr(web, 'find_token', lambda: 'token')
+        monkeypatch.setattr(web, 'GitHub', lambda token, public_only: github if public_only else pytest.fail('shows private data'))
+    return use
 
 
-@pytest.mark.parametrize('login', ['', 'a b', 'krish repo:x/y', '"x"', 'a' * 40])
-def test_invalid_logins_never_reach_github(monkeypatch, login):
+def test_report():
+    pulls = [listed(number=1, said_last=[said('ann', 2)]), listed(number=2, checks='FAILURE'), listed(number=3, said_last=[said('bob', 3)])]
+    report = web.build_report(FakeGitHub(open_pulls=pulls), 'krish', NOW)
+    assert report['user'] == {'login': 'krish', 'name': 'krish', 'avatar': 'https://avatars.example/1'}
+    assert report['merged'] == {'total': 512, 'items': [{'repository': 'a/one', 'number': 1, 'title': 'Add it', 'at': '2026-11-30T23:59:00Z',
+                                                         'by': {'login': 'ann', 'avatar': 'https://avatars.example/ann', 'bot': False}}]}
+    assert [(pull['number'], pull['waiting_on'], pull['step'], pull['days']) for pull in report['open']['items']] == [
+        (2, 'you', 'failing', 3), (1, 'maintainer', 'review', 3), (3, 'maintainer', 'review', 3)]
+    assert [(item['number'], item['author']['login']) for item in report['activity']] == [(3, 'bob'), (1, 'ann')]
+    assert set(report['repositories']) == {'a/one', 'o/r'}
+
+
+def test_report_knows_when_all_places_are_used():
+    name = 'PrefectHQ/prefect'
+    pulls = [listed(name, 1), listed(name, 2), listed(name, 3, draft=True), listed('o/r', 4, draft=True)]
+    report = web.build_report(FakeGitHub(open_pulls=pulls), 'krish', NOW)
+    assert {pull['number']: pull['step'] for pull in report['open']['items']} == {1: 'review', 2: 'review', 3: 'place', 4: 'draft'}
+    assert report['repositories'][name]['limit'] == 2
+
+
+def test_badges():
+    badges = web.build_badges(FakeGitHub(), 'krish')
+    counts = {badge['key']: badge['count'] for badge in badges['badges']}
+    assert (badges['readable'], badges['developer_program'], badges['top_repository']) == (True, True, None)
+    assert counts == {'pull-shark': 31, 'pair-extraordinaire': 3, 'galaxy-brain': 1, 'starstruck': 0,
+                      'quickdraw': None, 'yolo': None, 'public-sponsor': None, 'mars-2020-contributor': None}
+    assert web.build_badges(FakeGitHub(page=None), 'krish')['readable'] is False
+
+
+@pytest.mark.parametrize('name, params', [
+    *(('report', {'user': login}) for login in ('', 'a b', 'krish repo:x/y', '"x"', 'a' * 40)),
+    ('badges', {'user': '../settings'}),
+    *(('repository', {'repo': repo}) for repo in ('', 'nicegui', 'a/b/c', 'a/b?x=1', 'a/"b"')),
+    *(('pull', {'repo': 'o/r', 'number': number}) for number in ('', '0', '-1', '1e5', '9' * 10)),
+])
+def test_invalid_questions_never_reach_github(monkeypatch, name, params):
     monkeypatch.setattr(web, 'find_token', lambda: pytest.fail('should not ask for a token'))
-    assert web.respond(login)[0] == 400
+    assert web.respond(name, params)[0] == 400
 
 
+@pytest.mark.parametrize('name, params', [
+    ('report', {'user': 'krish'}), ('badges', {'user': 'krish'}),
+    ('pull', {'repo': 'o/r', 'number': '7'}), ('repository', {'repo': 'o/r'}),
+])
 @pytest.mark.parametrize('github, status', [
     (FakeGitHub(), 200),
-    (FakeGitHub(user=None), 404),
+    (FakeGitHub(user=None, found=False), 404),
     (FakeGitHub(error=GitHubError('secret detail', 'RATE_LIMITED')), 503),
     (FakeGitHub(error=GitHubError('secret detail')), 502),
 ])
-def test_status_codes_without_details(monkeypatch, github, status):
-    monkeypatch.setattr(web, 'find_token', lambda: 'token')
-    monkeypatch.setattr(web, 'GitHub', lambda token: github)
-    code, payload = web.respond('krish')
+def test_status_codes_without_details(serve, name, params, github, status):
+    serve(github)
+    code, payload = web.respond(name, params)
     assert code == status
     assert 'secret' not in str(payload)
 
@@ -69,7 +139,7 @@ def test_missing_token(monkeypatch):
         raise GitHubError('No GitHub token found.', 'NO_TOKEN')
 
     monkeypatch.setattr(web, 'find_token', find_token)
-    code, payload = web.respond('krish')
+    code, payload = web.respond('report', {'user': 'krish'})
     assert code == 500
     assert 'GITHUB_TOKEN' in payload['error']
 
@@ -77,13 +147,16 @@ def test_missing_token(monkeypatch):
 @pytest.mark.parametrize('method, path, query, status, cached', [
     ('GET', '/api/report', 'user=%20krish%20', '200 OK', True),
     ('HEAD', '/api/report', 'user=krish', '200 OK', True),
+    ('GET', '/api/badges', 'user=krish', '200 OK', True),
+    ('GET', '/api/pull', 'repo=o%2Fr&number=7', '200 OK', True),
+    ('GET', '/api/repository', 'repo=o/r', '200 OK', True),
     ('GET', '/api/report', '', '400 Bad Request', False),
     ('GET', '/api/other', 'user=krish', '404 Not Found', False),
+    ('GET', '/report', 'user=krish', '404 Not Found', False),
     ('POST', '/api/report', 'user=krish', '405 Method Not Allowed', False),
 ])
-def test_app(monkeypatch, method, path, query, status, cached):
-    monkeypatch.setattr(web, 'find_token', lambda: 'token')
-    monkeypatch.setattr(web, 'GitHub', lambda token: FakeGitHub())
+def test_app(serve, method, path, query, status, cached):
+    serve(FakeGitHub())
     environ = {'REQUEST_METHOD': method, 'SCRIPT_NAME': '', 'PATH_INFO': path, 'QUERY_STRING': query}
     setup_testing_defaults(environ)
     started = []

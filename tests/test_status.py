@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from pr_tracker.status import get_status
+from pr_tracker.status import get_status, wait_for_place
 
 ME = 'krish'
 
@@ -32,9 +32,11 @@ def make_pr(*, checks='SUCCESS', suites=('SUCCESS',), comments=(), reviews=(), t
         'url': 'https://github.com/o/r/pull/7',
         'isDraft': draft,
         'createdAt': '2026-12-01T12:00:00Z',
+        'updatedAt': '2026-12-01T12:00:00Z',
         'mergeable': mergeable,
         'reviewDecision': decision,
-        'repository': {'nameWithOwner': 'o/r'},
+        'repository': {'nameWithOwner': 'o/r', 'hasDiscussionsEnabled': True,
+                       'owner': {'avatarUrl': 'https://avatars.example/o'}},
         'reviewRequests': {'nodes': [{'requestedReviewer': reviewer} for reviewer in requested]},
         'reviews': {'nodes': list(reviews)},
         'comments': {'nodes': list(comments)},
@@ -121,3 +123,28 @@ def test_days():
     status = get_status(make_pr(), ME)
     assert status.days(datetime(2026, 12, 4, 11, tzinfo=timezone.utc)) == 2
     assert status.days(datetime(2026, 11, 30, tzinfo=timezone.utc)) == 0
+
+
+def check(name, conclusion, *, required=False):
+    return {'name': name, 'conclusion': conclusion, 'isRequired': required}
+
+
+@pytest.mark.parametrize('checks, waiting_on, failing', [
+    ([check('tests', 'SUCCESS'), check('speed', 'FAILURE')], 'you', ('speed',)),  # nobody says that it is optional
+    ([check('tests', 'SUCCESS', required=True), check('speed', 'FAILURE')], 'maintainer', ('speed',)),
+    ([check('tests', 'FAILURE', required=True), check('speed', 'FAILURE')], 'you', ('tests', 'speed')),
+    ([{'context': 'ci/old', 'state': 'ERROR', 'isRequired': False}], 'you', ('ci/old',)),
+])
+def test_only_required_checks_hold_up_a_repository_that_names_them(checks, waiting_on, failing):
+    status = get_status({**make_pr(checks='FAILURE'), 'checks': checks}, ME)
+    assert (status.waiting_on, status.failing) == (waiting_on, failing)
+
+
+@pytest.mark.parametrize('pr, ready, limit, step', [
+    (make_pr(draft=True), 2, 2, 'place'),
+    (make_pr(draft=True), 1, 2, 'draft'),
+    (make_pr(draft=True), 9, None, 'draft'),
+    (make_pr(), 2, 2, 'review'),
+])
+def test_drafts_wait_for_a_free_place(pr, ready, limit, step):
+    assert wait_for_place(get_status(pr, ME), ready, limit).step == step

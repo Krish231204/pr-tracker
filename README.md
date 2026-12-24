@@ -1,9 +1,24 @@
 # pr-tracker
 
-Shows your pull requests in other people's GitHub repositories, and who each one is waiting on.
-There is a [web page](https://pr-tracker-bice.vercel.app) and a command-line tool.
+Keeps track of your pull requests in other people's GitHub repositories. There is a
+[web page](https://pr-tracker-bice.vercel.app) and a command-line tool.
 
-![The web page: a tennis court with the pull requests on the side of whoever has to act next](docs/court.png)
+![The overview: pull requests that need you, those that wait on others, the next badge and the latest news](docs/overview.png)
+
+## What the web page answers
+
+Enter a GitHub username, and see:
+
+- **What needs you.** Every open pull request with the person or check it waits on, the next step, and for how many days.
+  If a failing check has nothing to do with you, set the pull request aside until something about it changes.
+- **What is new.** Comments, reviews and merges since your last visit are marked. Each pull request opens on the page, with
+  its conversation, checks and changed files.
+- **What a repository asks for.** The rules in its contributing guide and pull request form (open an issue first, tests, use of
+  AI tools, ...), how fast it merges work from outside, and what is being worked on now. This works for any public repository.
+- **Which badge comes next.** The GitHub achievements on the profile, how far away the next ones are, and what to do for them.
+
+There is no login. The page only shows public data. What it remembers (your name, your last visit, what you set aside) stays
+in your browser.
 
 ## In the terminal
 
@@ -56,12 +71,16 @@ The first rule that fits wins:
 | Approved | maintainer | merge it |
 | Anything else | maintainer | review, or review again |
 
-Two details are easy to get wrong:
+Some details are easy to get wrong:
 
 - **"All checks passed" can mean that no test has run.** Workflows from a new contributor wait for a maintainer's
   approval, and GitHub's combined check status leaves them out. The tool looks at the check suites as well and
   shows `needs approval`.
+- **A red check isn't always a problem.** If a repository says which checks it requires, a failure of the others doesn't
+  count. Many repositories don't say it, so the web page names the failing check and lets you decide.
 - **Bots don't count as feedback.** A coverage comment after your last push doesn't mean that somebody wants an answer.
+- **Some repositories limit the number of open pull requests per person.** GitHub's API doesn't tell the limit, so the ones
+  I ran into are written down in `rules.py`. A draft that can't be opened because of the limit doesn't wait on you.
 
 ## Limits
 
@@ -69,6 +88,9 @@ Two details are easy to get wrong:
 - The web page looks at the 25 open pull requests that were updated last and the latest 200 merged ones.
 - It can't tell a question from a "thank you", so any new comment by a person counts as waiting on you.
 - GitHub search returns at most 1,000 results, so the merged count stops there.
+- The rules of a repository are found by looking for typical sentences. Some are missed, so read the guide as well.
+- GitHub's API doesn't include achievements, so they are read from the public profile page. GitHub doesn't publish what they
+  need either; the numbers are the ones that people have worked out.
 
 ## Development
 
@@ -90,4 +112,4 @@ npm --prefix web ci && npm --prefix web run dev
 
 The repository is set up for [Vercel](https://vercel.com): import it and add one environment variable, `GITHUB_TOKEN`.
 A fine-grained token with read-only access to public repositories is enough. It stays on the server, and good answers
-are cached for five minutes.
+are cached for a few minutes.

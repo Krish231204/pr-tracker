@@ -1,42 +1,69 @@
 // All sentences that depend on the data.
 
-function listNames(people, teams) {
+export const plural = (count, word, words = `${word}s`) => `${count.toLocaleString('en')} ${count === 1 ? word : words}`;
+
+export function listNames(people, teams = []) {
   const names = [...people, ...teams.map((team) => `the ${team} team`)];
   if (names.length <= 2) return names.join(' and ');
   return `${names[0]} and ${names.length - 1} others`;
 }
 
-export function describeStep({ step, people, teams }) {
+const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+
+export function timeAgo(value) {
+  const minutes = Math.round((new Date(value) - Date.now()) / 60000);
+  if (Math.abs(minutes) < 60) return relative.format(minutes, 'minute');
+  if (Math.abs(minutes) < 60 * 24) return relative.format(Math.round(minutes / 60), 'hour');
+  const days = Math.round(minutes / (60 * 24));
+  if (Math.abs(days) < 45) return relative.format(days, 'day');
+  return relative.format(Math.round(days / 30.4), 'month');
+}
+
+export const formatDate = (value) => new Date(value).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
+
+export function describeStep({ step, people, teams, failing, approved }) {
   const names = listNames(people, teams);
   switch (step) {
     case 'conflict': return 'Has a merge conflict';
-    case 'failing': return 'A check is failing';
-    case 'answer': return `${names} is waiting for an answer`;
+    case 'failing': return failing.length === 1 ? `${failing[0]} is failing` : `${failing.length || 'Some'} checks are failing`;
+    case 'answer': return `${names} wrote last and may expect an answer`;
     case 'draft': return 'Still a draft';
+    case 'place': return 'A draft, until another pull request there is merged or closed';
     case 'approve_ci': return 'Tests can’t start until a maintainer allows them';
-    case 'running': return 'Checks are running';
+    case 'running': return approved ? 'Approved, checks are running' : 'Checks are running';
     case 'merge': return 'Approved and ready to merge';
     case 'review_again': return `Needs another look from ${names}`;
     default: return names ? `Needs a review from ${names}` : 'Needs a review';
   }
 }
 
-export function describeResult({ user, open }) {
-  const count = (side) => open.items.filter((pr) => pr.waiting_on === side).length;
-  const [yours, theirs] = [count('you'), count('maintainer')];
-  const total = `${open.total} open pull request${open.total === 1 ? '' : 's'}`;
-  // only the latest ones are looked at, so say it when there are more
-  const summarize = (number, who) => (open.items.length < open.total
-    ? `${total}. Of the ${open.items.length} updated last, ${number} wait on ${who}.`
-    : `${total}, ${number === open.total ? 'all' : number} waiting on ${who}.`);
-  if (open.total === 0) {
-    return { side: null, title: 'No ball in play.', text: `${user.name} has no open pull requests in other people’s repositories.` };
+export function giveAdvice({ step, days }, limit) {
+  switch (step) {
+    case 'conflict': return 'Merge the latest main branch into yours, fix the marked lines and push.';
+    case 'failing': return 'Open the failing check and read the end of its log. If it has nothing to do with the change, say so in a comment.';
+    case 'answer': return 'Read the latest comment and reply, even if it is only to say that you are on it.';
+    case 'draft': return 'Click “Ready for review” on GitHub when it is finished.';
+    case 'place': return `This repository allows ${limit} open pull requests per person. When one of the others is merged or closed, click “Ready for review” on this one.`;
+    case 'approve_ci': return days < 7
+      ? 'Nothing to do yet. New contributors need a maintainer to start their tests.'
+      : 'One short, friendly comment is fine now. The maintainers may not know that the tests need their approval.';
+    case 'running': return 'Nothing to do. Look again in a few minutes.';
+    case 'merge': return 'Nothing to do. A maintainer will merge it.';
+    default: return days < 7
+      ? 'Nothing to do yet. Give it about a week before asking again.'
+      : 'One short, friendly comment is fine now.';
   }
-  if (yours > 0) {
-    return { side: 'you', title: `The ball is in ${user.name}’s court.`, text: summarize(yours, user.name) };
-  }
-  if (theirs > 0) {
-    return { side: 'maintainer', title: 'The ball is in the maintainers’ court.', text: summarize(theirs, 'a maintainer') };
-  }
-  return { side: 'CI', title: 'The ball is in the air.', text: `${total}, waiting for checks to finish.` };
 }
+
+export const WAITING = { you: 'the author', maintainer: 'a maintainer', CI: 'the checks' };
+
+export const TOPICS = {
+  limit: 'Number of open pull requests',
+  issue: 'Open an issue first',
+  ai: 'AI tools',
+  security: 'Security problems',
+  agreement: 'Sign-off',
+  changelog: 'Changelog',
+  tests: 'Tests',
+  format: 'Formatting',
+};
