@@ -1,6 +1,6 @@
 # pr-tracker
 
-Keeps track of your pull requests in other people's GitHub repositories. There is a
+Keeps track of your pull requests and issues in other people's GitHub repositories. There is a
 [web page](https://pr-tracker-bice.vercel.app) and a command-line tool.
 
 ![The overview: pull requests that need you, those that wait on others, the next badge and the latest news](docs/overview.png)
@@ -9,8 +9,8 @@ Keeps track of your pull requests in other people's GitHub repositories. There i
 
 Enter a GitHub username, and see:
 
-- **What needs you.** Every open pull request with the person or check it waits on, the next step, and for how many days.
-  If a failing check has nothing to do with you, set the pull request aside until something about it changes.
+- **What needs you.** Every open pull request and issue with the person or check it waits on, the next step, and for how many
+  days. If a failing check has nothing to do with you, set the pull request aside until something about it changes.
 - **What is new.** Comments, reviews and merges since your last visit are marked. Each pull request opens on the page, with
   its conversation, checks and changed files.
 - **What a repository asks for.** The rules in its contributing guide and pull request form (open an issue first, tests, use of
@@ -83,10 +83,21 @@ Some details are easy to get wrong:
 - **Some repositories limit the number of open pull requests per person.** GitHub's API doesn't tell the limit, so the ones
   I ran into are written down in `rules.py`. A draft that can't be opened because of the limit doesn't wait on you.
 
+For an open issue, which only the web page shows, the rules are:
+
+| Situation | Waiting on | Next step |
+|---|---|---|
+| Someone commented after your last comment or pull request for it | you | answer them |
+| You opened a pull request that closes it | the pull request | nothing |
+| Someone else did | the pull request | try the change |
+| It is assigned | the assignee | nothing, unless that is you |
+| Anything else | maintainer | reply |
+
 ## Limits
 
 - It looks at the latest 30 comments, 30 reviews and 30 review threads of each pull request.
-- The web page looks at the 25 open pull requests that were updated last and the latest 200 merged ones.
+- The web page looks at the 25 open pull requests and 25 open issues that were updated last, and the latest 200 merged pull
+  requests.
 - It can't tell a question from a "thank you", so any new comment by a person counts as waiting on you.
 - GitHub search returns at most 1,000 results, so the merged count stops there.
 - The rules of a repository are found by looking for typical sentences. Some are missed, so read the guide as well.

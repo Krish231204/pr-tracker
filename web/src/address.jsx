@@ -1,5 +1,5 @@
 // The address of the page holds everything that is shown, so every view can be shared and the back button works:
-// ?user=ana, ?user=ana&view=badges, ?user=ana&repo=owner/name, ?user=ana&pr=owner/name/12
+// ?user=ana, ?user=ana&view=badges, ?user=ana&repo=owner/name, ?user=ana&pr=owner/name/12, ?user=ana&issue=owner/name/12
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { recall } from './storage.js';
 
@@ -7,10 +7,13 @@ const Address = createContext(null);
 
 function read() {
   const params = new URLSearchParams(window.location.search);
-  const pr = /^([^/]+\/[^/]+)\/(\d+)$/.exec(params.get('pr') ?? '');
+  const numbered = (key) => /^([^/]+\/[^/]+)\/(\d+)$/.exec(params.get(key) ?? '');
+  const pr = numbered('pr');
+  const issue = numbered('issue');
   const repo = params.get('repo');
   const base = { user: params.get('user') || recall('user') || '' };
   if (pr) return { ...base, view: 'pull', repo: pr[1], number: Number(pr[2]) };
+  if (issue) return { ...base, view: 'issue', repo: issue[1], number: Number(issue[2]) };
   if (repo) return { ...base, view: 'repository', repo };
   const view = params.get('view');
   return { ...base, view: ['badges', 'repositories'].includes(view) ? view : 'overview' };
@@ -20,6 +23,7 @@ function write({ user, view, repo, number }) {
   const parts = [];
   if (user) parts.push(`user=${encodeURIComponent(user)}`);
   if (view === 'pull') parts.push(`pr=${repo}/${number}`);
+  else if (view === 'issue') parts.push(`issue=${repo}/${number}`);
   else if (view === 'repository') parts.push(`repo=${repo}`);
   else if (view !== 'overview') parts.push(`view=${view}`);
   return parts.length ? `/?${parts.join('&')}` : '/';

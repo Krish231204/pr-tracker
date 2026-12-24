@@ -80,6 +80,18 @@ def test_private_repositories_stay_private(answers):
     assert web.repository('o/r') is None
 
 
+def test_links_to_private_repositories_stay_private(answers):
+    queue, _ = answers
+    links = {'nodes': [{'number': 1, 'repository': {'isPrivate': True}}, {'number': 2, 'repository': {'isPrivate': False}}]}
+    issue = {'closedByPullRequestsReferences': links}
+    queue += [page([issue]), {'data': {'repository': {'isPrivate': False, 'issue': issue}}},
+              {'data': {'repository': {'isPrivate': False, 'pullRequest': {'closingIssuesReferences': links}}}}]
+    github = GitHub('secret', public_only=True)
+    listed = [github.issues('krish', 'open', 25)[0][0]['closedByPullRequestsReferences'],
+              github.issue('o/r', 5)['closedByPullRequestsReferences'], github.pull('o/r', 7)['closingIssuesReferences']]
+    assert [[node['number'] for node in found['nodes']] for found in listed] == [[2], [2], [2]]
+
+
 def test_counts_leave_out_private_work(answers):
     queue, requests = answers
     queue.append({'data': {'user': {'isDeveloperProgramMember': False}, 'own': {'issueCount': 9}, 'open': {'issueCount': 7}}})

@@ -119,7 +119,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       mergedBy { ...Person }
       milestone { title url dueOn }
       files(first: 100) { nodes { path additions deletions } }
-      closingIssuesReferences(first: 5) { nodes { number title url } }
+      closingIssuesReferences(first: 5) { nodes { number title repository { nameWithOwner isPrivate } } }
       conversation: comments(last: 50) { nodes { createdAt url bodyHTML author { ...Person } } }
       reviewed: reviews(last: 50) { nodes { state submittedAt url bodyHTML author { ...Person } } }
       threads: reviewThreads(last: 50) {
@@ -134,6 +134,61 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 fragment Person on Actor { __typename login avatarUrl(size: 80) }
 ''' + STATUS_FRAGMENT
+
+# everything that issues.get_issue_status needs
+ISSUE_FRAGMENT = '''
+fragment IssueStatus on Issue {
+  number title url state stateReason createdAt updatedAt closedAt
+  repository { nameWithOwner hasDiscussionsEnabled owner { avatarUrl(size: 80) } }
+  assignees(first: 5) { nodes { login } }
+  comments(last: 30) { nodes { createdAt author { __typename login } } }
+  closedByPullRequestsReferences(first: 5, includeClosedPrs: false) {
+    nodes { number title state createdAt repository { nameWithOwner isPrivate } author { login } }
+  }
+  closings: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {
+    nodes {
+      ... on ClosedEvent {
+        actor { __typename login avatarUrl(size: 80) }
+        closer { ... on PullRequest { author { login } } }
+      }
+    }
+  }
+}
+'''
+
+ISSUES_QUERY = '''
+query($q: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: 25, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on Issue {
+        ...IssueStatus
+        latestComments: comments(last: 5) {
+          nodes { createdAt url bodyText author { __typename login avatarUrl(size: 80) } }
+        }
+      }
+    }
+  }
+}
+''' + ISSUE_FRAGMENT
+
+ISSUE_QUERY = '''
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    isPrivate
+    issue(number: $number) {
+      ...IssueStatus
+      bodyHTML
+      author { ...Person }
+      milestone { title url dueOn }
+      labels(first: 10) { nodes { name } }
+      conversation: comments(last: 50) { nodes { createdAt url bodyHTML author { ...Person } } }
+    }
+  }
+}
+fragment Person on Actor { __typename login avatarUrl(size: 80) }
+''' + ISSUE_FRAGMENT
 
 REPOSITORY_QUERY = '''
 query($owner: String!, $name: String!) {
@@ -293,8 +348,8 @@ class GitHub:
                 return nodes[:limit], page['issueCount']
             after = page['pageInfo']['endCursor']
 
-    def _find(self, query: str, words: str, limit: int | None) -> tuple[list[dict[str, Any]], int]:
-        return self._search(query, f'is:pr {words}{" is:public" if self._public_only else ""}', limit)
+    def _find(self, query: str, words: str, limit: int | None, kind: str = 'pr') -> tuple[list[dict[str, Any]], int]:
+        return self._search(query, f'is:{kind} {words}{" is:public" if self._public_only else ""}', limit)
 
     def merged(self, login: str, limit: int | None = None) -> tuple[list[dict[str, Any]], int]:
         """Return the merged pull requests in other people's repositories, newest first, and their total number."""
@@ -307,6 +362,11 @@ class GitHub:
             for pull, checks in zip(pulls, pool.map(self._checks_if_failing, pulls), strict=True):
                 pull['checks'] = checks
         return pulls, total
+
+    def issues(self, login: str, state: str, limit: int) -> tuple[list[dict[str, Any]], int]:
+        """Return the issues in other people's repositories that a user opened, last updated first, and their total number."""
+        issues, total = self._find(ISSUES_QUERY, f'is:{state} author:{login} -user:{login} sort:updated-desc', limit, 'issue')
+        return [self._without_private(issue, 'closedByPullRequestsReferences') for issue in issues], total
 
     def _checks_if_failing(self, pull: dict[str, Any]) -> list[dict[str, Any]]:
         rollup = pull['commits']['nodes'][0]['commit']['statusCheckRollup']
@@ -332,7 +392,18 @@ class GitHub:
     def pull(self, repository: str, number: int) -> dict[str, Any] | None:
         """Return one pull request with its conversation, or ``None`` if there is none that may be shown."""
         found = self._repository(PULL_QUERY, repository, number=number)
-        return found and found['pullRequest']
+        return found and self._without_private(found['pullRequest'], 'closingIssuesReferences')
+
+    def issue(self, repository: str, number: int) -> dict[str, Any] | None:
+        """Return one issue with its conversation, or ``None`` if there is none that may be shown."""
+        found = self._repository(ISSUE_QUERY, repository, number=number)
+        return found and self._without_private(found['issue'], 'closedByPullRequestsReferences')
+
+    def _without_private(self, item: dict[str, Any], links: str) -> dict[str, Any]:
+        """Leave out links to private repositories, which the owner of the token can see but a visitor must not."""
+        if not self._public_only:
+            return item
+        return {**item, links: {'nodes': [node for node in item[links]['nodes'] if not node['repository']['isPrivate']]}}
 
     def repository(self, repository: str) -> dict[str, Any] | None:
         """Return a repository with its rules and recent work, or ``None`` if there is none that may be shown."""

@@ -101,7 +101,8 @@ def describe_pull(pull: dict[str, Any], checks: list[dict[str, Any]], ready: int
         'description': pull['bodyHTML'],
         'limit': limit,
         'milestone': pull['milestone'],
-        'issues': pull['closingIssuesReferences']['nodes'],
+        'issues': [{'repository': issue['repository']['nameWithOwner'], 'number': issue['number'], 'title': issue['title']}
+                   for issue in pull['closingIssuesReferences']['nodes']],
         'timeline': _timeline(pull),
         'changes': {'files': pull['changedFiles'], 'additions': pull['additions'], 'deletions': pull['deletions'],
                     'items': pull['files']['nodes']},

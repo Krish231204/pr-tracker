@@ -103,10 +103,12 @@ function Work({ report, repository, isMe }) {
   const here = (pull) => pull.repository.toLowerCase() === repository.name.toLowerCase();
   const open = report?.open.items.filter(here) ?? [];
   const merged = report?.merged.items.filter(here) ?? [];
-  if (open.length + merged.length === 0) return null;
+  const issues = report?.issues.items.filter(here) ?? [];
+  if (open.length + merged.length + issues.length === 0) return null;
+  const whose = isMe ? 'Your' : `${report.user.name}’s`;
   return (
     <section>
-      <h2>{isMe ? 'Your' : `${report.user.name}’s`} pull requests here</h2>
+      <h2>{whose} {open.length + merged.length > 0 ? 'pull requests' : 'issues'} here</h2>
       {open.length > 0 && <ul className="card rows">{open.map((pull) => <PullRow key={pull.number} pull={pull} avatar={repository.avatar} />)}</ul>}
       {merged.length > 0 && (
         <details open={open.length === 0}>
@@ -117,6 +119,12 @@ function Work({ report, repository, isMe }) {
             ))}
           </ul>
         </details>
+      )}
+      {issues.length > 0 && (
+        <>
+          {open.length + merged.length > 0 && <h3>{whose} open issues here</h3>}
+          <ul className="card rows">{issues.map((issue) => <PullRow key={issue.number} pull={issue} avatar={repository.avatar} view="issue" />)}</ul>
+        </>
       )}
     </section>
   );
@@ -148,7 +156,7 @@ export default function Repository({ repo, report, isMe }) {
           {repository.starters.total > 0 && (
             <section>
               <h2>Good first issues</h2>
-              <ul className="plain-list">{repository.starters.items.map((issue) => <li key={issue.number}><External href={issue.url}>{issue.title}</External></li>)}</ul>
+              <ul className="plain-list">{repository.starters.items.map((issue) => <li key={issue.number}><Link to={{ view: 'issue', repo: repository.name, number: issue.number }}><Title text={issue.title} /></Link></li>)}</ul>
             </section>
           )}
         </div>

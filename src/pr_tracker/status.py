@@ -82,18 +82,20 @@ def _events(pr: dict[str, Any]) -> Iterator[_Event]:
     for thread in pr['reviewThreads']['nodes']:
         comments += thread['comments']['nodes']
     for comment in comments:
-        if _is_person(comment['author']):
+        if is_person(comment['author']):
             yield _Event(parse_time(comment['createdAt']), comment['author']['login'])
     for review in pr['reviews']['nodes']:
-        if _is_person(review['author']) and review['submittedAt']:
+        if is_person(review['author']) and review['submittedAt']:
             yield _Event(parse_time(review['submittedAt']), review['author']['login'], review['state'])
 
 
-def _same(login: str, other: str) -> bool:
-    return login.lower() == other.lower()  # GitHub logins ignore case
+def same_login(login: str, other: str) -> bool:
+    """Compare two logins the way GitHub does, which ignores case."""
+    return login.lower() == other.lower()
 
 
-def _is_person(author: dict[str, Any] | None) -> bool:
+def is_person(author: dict[str, Any] | None) -> bool:
+    """Return whether someone wrote this, and not a bot or a deleted account."""
     return author is not None and author['__typename'] != 'Bot'
 
 
@@ -128,11 +130,11 @@ def get_status(pr: dict[str, Any], me: str) -> Status:
             and not any(check['isRequired'] for check in failing):
         checks = 'pass'  # the repository says which checks it requires, and all of those are fine
     events = sorted(_events(pr), key=lambda event: event.at)
-    mine = [event.at for event in events if _same(event.login, me)] + [parse_time(pr['createdAt'])]
-    if _same((commit['author']['user'] or {}).get('login', ''), me):
+    mine = [event.at for event in events if same_login(event.login, me)] + [parse_time(pr['createdAt'])]
+    if same_login((commit['author']['user'] or {}).get('login', ''), me):
         mine.append(parse_time(commit['committedDate']))
     my_last = max(mine)
-    theirs = [event for event in events if not _same(event.login, me)]
+    theirs = [event for event in events if not same_login(event.login, me)]
     last = theirs[-1] if theirs else None
     approved = pr['reviewDecision'] == 'APPROVED' or (last is not None and last.state == 'APPROVED')
 

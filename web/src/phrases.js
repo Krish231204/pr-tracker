@@ -24,7 +24,13 @@ export function timeAgo(value) {
 
 export const formatDate = (value) => new Date(value).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
 
-export function describeStep({ step, people, teams, failing, approved }) {
+const CLOSED = { not_planned: 'as not planned', duplicate: 'as a duplicate' };
+
+export function describeClosing({ issue, author, reason }) {
+  return issue ? `${author.login} closed this ${CLOSED[reason] ?? 'as done'}` : 'Closed without merging';
+}
+
+export function describeStep({ step, people, teams, failing, approved, pull }) {
   const names = listNames(people, teams);
   switch (step) {
     case 'conflict': return 'Has a merge conflict';
@@ -36,6 +42,12 @@ export function describeStep({ step, people, teams, failing, approved }) {
     case 'running': return approved ? 'Approved, checks are running' : 'Checks are running';
     case 'merge': return 'Approved and ready to merge';
     case 'review_again': return `Needs another look from ${names}`;
+    case 'own_pull': return `Pull request #${pull.number} will close it`;
+    case 'their_pull': return `${names} is working on it in pull request #${pull.number}`;
+    case 'yours': return 'Assigned to the author';
+    case 'assigned': return `Assigned to ${names}`;
+    case 'reply': return `Needs a reply from ${names}`;
+    case 'no_reply': return 'No reply yet';
     default: return names ? `Needs a review from ${names}` : 'Needs a review';
   }
 }
@@ -52,13 +64,17 @@ export function giveAdvice({ step, days }, limit) {
       : 'One short, friendly comment is fine now. The maintainers may not know that the tests need their approval.';
     case 'running': return 'Nothing to do. Look again in a few minutes.';
     case 'merge': return 'Nothing to do. A maintainer will merge it.';
+    case 'own_pull': return 'Nothing to do here. The issue closes when the pull request is merged.';
+    case 'their_pull': return 'It helps to try that change and say whether it solves the problem.';
+    case 'yours': return 'Open a pull request for it, or say so if there is no time for it.';
+    case 'assigned': return 'Nothing to do. Somebody has taken it.';
     default: return days < 7
       ? 'Nothing to do yet. Give it about a week before asking again.'
       : 'One short, friendly comment is fine now.';
   }
 }
 
-export const WAITING = { you: 'the author', maintainer: 'a maintainer', CI: 'the checks' };
+export const WAITING = { you: 'the author', maintainer: 'a maintainer', CI: 'the checks', pull: 'a pull request' };
 
 export const TOPICS = {
   limit: 'Number of open pull requests',

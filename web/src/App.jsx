@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AddressProvider, Link, useAddress } from './address.jsx';
 import { useApi } from './api.js';
 import Badges from './Badges.jsx';
+import Issue from './Issue.jsx';
 import Landing, { UserForm } from './Landing.jsx';
 import Overview from './Overview.jsx';
 import { Avatar, Problem, Skeleton } from './parts.jsx';
@@ -20,7 +21,7 @@ function leaveOut(report) {
   const keep = (pull) => !names.includes(pull.repository);
   const drop = (part) => ({ total: part.total - part.items.filter((pull) => !keep(pull)).length, items: part.items.filter(keep) });
   const repositories = Object.fromEntries(Object.entries(report.repositories).filter(([name]) => !names.includes(name)));
-  return { ...report, merged: drop(report.merged), open: drop(report.open), repositories };
+  return { ...report, merged: drop(report.merged), open: drop(report.open), issues: drop(report.issues), repositories };
 }
 
 const TABS = [['overview', 'Overview'], ['badges', 'Badges'], ['repositories', 'Repositories']];
@@ -69,10 +70,11 @@ function UserPages({ address }) {
   const isMe = (login) => recall('user')?.toLowerCase() === login.toLowerCase();
 
   function page() {
-    if (view === 'pull') {
-      const listed = report?.open.items.find((pull) => pull.repository === address.repo && pull.number === address.number);
+    if (view === 'pull' || view === 'issue') {
+      const Page = view === 'pull' ? Pull : Issue;
+      const listed = report?.[view === 'pull' ? 'open' : 'issues'].items.find((pull) => pull.repository === address.repo && pull.number === address.number);
       const aside = () => listed && { active: isAside(listed), toggle: () => toggleAside(listed) };
-      return <Pull key={`${address.repo}${address.number}`} repo={address.repo} number={address.number} since={since} isMe={isMe} aside={aside} />;
+      return <Page key={`${address.repo}${address.number}`} repo={address.repo} number={address.number} since={since} isMe={isMe} aside={aside} />;
     }
     if (view === 'repository') return <Repository key={address.repo} repo={address.repo} report={report} isMe={isMe(user)} />;
     if (answer.error) {
@@ -100,18 +102,19 @@ function Pages() {
   const { address } = useAddress();
   const { user, view, repo, number } = address;
   useEffect(() => {
-    const name = { pull: `${repo}#${number}`, repository: repo }[view] ?? TITLES[view];
+    const name = { pull: `${repo}#${number}`, issue: `${repo}#${number}`, repository: repo }[view] ?? TITLES[view];
     document.title = user ? `${name} · ${user} · pr-tracker` : 'pr-tracker: keep up with your open-source work';
   }, [user, view, repo, number]);
   if (user) return <UserPages key={user.toLowerCase()} address={address} />;
-  if (view === 'pull' || view === 'repository') {
+  if (['pull', 'issue', 'repository'].includes(view)) {
+    const Page = view === 'pull' ? Pull : Issue;
     return (
       <>
         <Header />
         <main>
-          {view === 'pull'
-            ? <Pull repo={repo} number={number} since={null} isMe={() => false} aside={() => null} />
-            : <Repository repo={repo} report={null} isMe={false} />}
+          {view === 'repository'
+            ? <Repository repo={repo} report={null} isMe={false} />
+            : <Page repo={repo} number={number} since={null} isMe={() => false} aside={() => null} />}
         </main>
       </>
     );

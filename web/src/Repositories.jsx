@@ -30,7 +30,7 @@ function LookUp() {
 export function countWork(report) {
   const counts = {};
   const add = (pull, key) => {
-    counts[pull.repository] ??= { merged: 0, open: 0, ready: 0 };
+    counts[pull.repository] ??= { merged: 0, open: 0, ready: 0, issues: 0 };
     counts[pull.repository][key] += 1;
   };
   report.merged.items.forEach((pull) => add(pull, 'merged'));
@@ -38,12 +38,15 @@ export function countWork(report) {
     add(pull, 'open');
     if (!pull.draft) add(pull, 'ready');
   });
+  report.issues.items.forEach((issue) => add(issue, 'issues'));
   return counts;
 }
 
+const total = ({ merged, open, issues }) => merged + open + issues;
+
 export default function Repositories({ report }) {
   const counts = countWork(report);
-  const names = Object.keys(counts).sort((a, b) => counts[b].merged + counts[b].open - counts[a].merged - counts[a].open || a.localeCompare(b));
+  const names = Object.keys(counts).sort((a, b) => total(counts[b]) - total(counts[a]) || a.localeCompare(b));
   return (
     <>
       <div className="lead">
@@ -55,7 +58,7 @@ export default function Repositories({ report }) {
       </div>
       <ul className="repositories">
         {names.map((name) => {
-          const { merged, open, ready } = counts[name];
+          const { merged, open, ready, issues } = counts[name];
           const { limit, avatar } = report.repositories[name];
           return (
             <li key={name}>
@@ -63,7 +66,7 @@ export default function Repositories({ report }) {
                 <Avatar src={avatar} size={44} square />
                 <span className="row-text">
                   <span className="row-title">{name}</span>
-                  <span className="row-more">{[merged > 0 && `${merged} merged`, open > 0 && `${open} open`].filter(Boolean).join(', ')}</span>
+                  <span className="row-more">{[merged > 0 && `${merged} merged`, open > 0 && `${open} open`, issues > 0 && plural(issues, 'open issue')].filter(Boolean).join(', ')}</span>
                   {limit && <span className="row-step">{ready >= limit ? `All ${limit} places for open pull requests are used` : `${limit - ready} of ${limit} places free`}</span>}
                 </span>
                 <CaretRightIcon size={16} weight="bold" aria-hidden="true" />

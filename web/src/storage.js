@@ -30,9 +30,9 @@ export function startVisit(login) {
   return previous;
 }
 
-const fingerprint = (pull) => [pull.updated, pull.step, ...pull.failing].join('|');
+const fingerprint = (pull) => [pull.updated, pull.step, ...(pull.failing ?? [])].join('|');
 
-// Pull requests can be set aside. They come back as soon as something about them changes.
+// Pull requests and issues can be set aside. They come back as soon as something about them changes.
 export function useAside(login) {
   const key = `aside:${login.toLowerCase()}`;
   const [aside, setAside] = useState(() => recall(key) ?? {});

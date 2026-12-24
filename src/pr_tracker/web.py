@@ -13,6 +13,7 @@ from urllib.parse import parse_qs
 from .badges import get_badges, is_coauthored, read_profile
 from .details import activity, describe_pull, describe_repository, person
 from .github import GitHub, GitHubError, find_token
+from .issues import describe_issue, issue_activity, list_issues
 from .report import sort_open
 from .rules import OPEN_LIMITS
 from .status import Status, get_statuses, parse_time
@@ -23,10 +24,11 @@ NUMBER = re.compile(r'[1-9][0-9]{0,8}')
 # every further page of results would keep the visitor waiting for another one to three seconds
 MAX_MERGED = 200
 MAX_OPEN = 25
+MAX_CLOSED = 10
 MAX_AUTHORS = 100  # these take longer, because every commit is looked at
 MAX_ACTIVITY = 20
 # how long Vercel keeps a good answer, in seconds, so that repeated visits don't use up GitHub's limit
-KEEP = {'report': 300, 'badges': 900, 'coauthor': 86400, 'pull': 120, 'repository': 1800}
+KEEP = {'report': 300, 'badges': 900, 'coauthor': 86400, 'pull': 120, 'issue': 120, 'repository': 1800}
 
 
 def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
@@ -59,9 +61,10 @@ def respond(name: str, params: dict[str, str]) -> tuple[int, dict[str, Any]]:
     else:
         if not REPOSITORY.fullmatch(repository):
             return 400, {'error': 'Write the repository as owner/name.'}
-        if name == 'pull' and not NUMBER.fullmatch(number):
-            return 400, {'error': 'That is not a valid pull request number.'}
-        what = f'pull request {repository}#{number}' if name == 'pull' else f'repository called {repository}'
+        if name in {'pull', 'issue'} and not NUMBER.fullmatch(number):
+            return 400, {'error': 'That is not a valid number.'}
+        what = {'pull': f'pull request {repository}#{number}', 'issue': f'issue {repository}#{number}'}.get(
+            name, f'repository called {repository}')
         missing = f'GitHub has no public {what}. Check the spelling.'
     now = datetime.now(timezone.utc)
     try:
@@ -74,6 +77,9 @@ def respond(name: str, params: dict[str, str]) -> tuple[int, dict[str, Any]]:
             payload = build_coauthor(github, login)
         elif name == 'pull':
             payload = build_pull(github, repository, int(number), now)
+        elif name == 'issue':
+            issue = github.issue(repository, int(number))
+            payload = issue and describe_issue(issue, now)
         else:
             found = github.repository(repository)
             payload = found and describe_repository(found)
@@ -88,23 +94,28 @@ def respond(name: str, params: dict[str, str]) -> tuple[int, dict[str, Any]]:
 
 
 def build_report(github: GitHub, login: str, now: datetime) -> dict[str, Any] | None:
-    """Collect a user's pull requests, or return ``None`` if the user does not exist."""
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    """Collect a user's pull requests and issues, or return ``None`` if the user does not exist."""
+    with ThreadPoolExecutor(max_workers=5) as pool:
         user_future = pool.submit(github.user, login)
         merged_future = pool.submit(github.merged, login, MAX_MERGED)
         open_future = pool.submit(github.open, login, MAX_OPEN)
+        issues_future = pool.submit(github.issues, login, 'open', MAX_OPEN)
+        closed_future = pool.submit(github.issues, login, 'closed', MAX_CLOSED)
         if (user := user_future.result()) is None:
             return None
         merged, merged_total = merged_future.result()
         open_prs, open_total = open_future.result()
+        issues, issues_total = issues_future.result()
+        closed_issues, _ = closed_future.result()
     by_number = {(pull['repository']['nameWithOwner'], pull['number']): pull for pull in open_prs}
-    latest = sorted((item for pull in open_prs for item in activity(pull, login)),
-                    key=lambda item: parse_time(item['at']), reverse=True)
+    news = [item for pull in open_prs for item in activity(pull, login)]
+    news += [item for issue in [*issues, *closed_issues] for item in issue_activity(issue, login)]
+    latest = sorted(news, key=lambda item: parse_time(item['at']), reverse=True)
     repositories = {pull['repository']['nameWithOwner']: {
         'avatar': pull['repository']['owner']['avatarUrl'],
         'discussions': pull['repository']['hasDiscussionsEnabled'],
         'limit': OPEN_LIMITS.get(pull['repository']['nameWithOwner'].lower()),
-    } for pull in [*merged, *open_prs]}
+    } for pull in [*merged, *open_prs, *issues]}
     return {
         'user': {'login': user['login'], 'name': user['name'] or user['login'], 'avatar': user['avatarUrl']},
         'merged': {
@@ -118,6 +129,7 @@ def build_report(github: GitHub, login: str, now: datetime) -> dict[str, Any] | 
             'items': [_to_dict(status, by_number[status.repo, status.number], now)
                       for status in sort_open(get_statuses(open_prs, login))],
         },
+        'issues': {'total': issues_total, 'items': list_issues(issues, login, now)},
         'activity': latest[:MAX_ACTIVITY],
         'repositories': repositories,
         'checked': now.isoformat(timespec='seconds'),

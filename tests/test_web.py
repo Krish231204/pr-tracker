@@ -10,6 +10,7 @@ from pr_tracker.github import GitHubError
 
 from .test_badges import PROFILE, merged_with
 from .test_details import face, make_details, make_repository, said
+from .test_issues import make_issue
 from .test_status import make_pr
 
 NOW = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
@@ -40,6 +41,14 @@ class FakeGitHub:
 
     def open(self, login, limit):
         return list(self._open), len(self._open)
+
+    def issues(self, login, state, limit):
+        return ([make_issue(comments=[said('cy', 4)])], 1) if state == 'open' else ([make_issue(closed_by=face('dan'), number=6)], 40)
+
+    def issue(self, repository, number):
+        if self._error:
+            raise self._error
+        return make_issue() if self._found else None
 
     def counts(self, login):
         return {'isDeveloperProgramMember': True, 'repositoryDiscussionComments': {'totalCount': 1}, 'own': 9, 'open': 7,
@@ -90,7 +99,8 @@ def test_report():
                                                          'by': {'login': 'ann', 'avatar': 'https://avatars.example/ann', 'bot': False}}]}
     assert [(pull['number'], pull['waiting_on'], pull['step'], pull['days']) for pull in report['open']['items']] == [
         (2, 'you', 'failing', 3), (1, 'maintainer', 'review', 3), (3, 'maintainer', 'review', 3)]
-    assert [(item['number'], item['author']['login']) for item in report['activity']] == [(3, 'bob'), (1, 'ann')]
+    assert [(item['number'], item['author']['login']) for item in report['activity']] == [(6, 'dan'), (5, 'cy'), (3, 'bob'), (1, 'ann')]
+    assert (report['issues']['total'], [(issue['number'], issue['waiting_on']) for issue in report['issues']['items']]) == (1, [(5, 'you')])
     assert set(report['repositories']) == {'a/one', 'o/r'}
 
 
@@ -123,7 +133,7 @@ def test_coauthor_line(name, written):
     *(('report', {'user': login}) for login in ('', 'a b', 'krish repo:x/y', '"x"', 'a' * 40)),
     ('badges', {'user': '../settings'}), ('coauthor', {'user': 'krish <x>'}),
     *(('repository', {'repo': repo}) for repo in ('', 'nicegui', 'a/b/c', 'a/b?x=1', 'a/"b"')),
-    *(('pull', {'repo': 'o/r', 'number': number}) for number in ('', '0', '-1', '1e5', '9' * 10)),
+    *((name, {'repo': 'o/r', 'number': number}) for name in ('pull', 'issue') for number in ('', '0', '-1', '1e5', '9' * 10)),
 ])
 def test_invalid_questions_never_reach_github(monkeypatch, name, params):
     monkeypatch.setattr(web, 'find_token', lambda: pytest.fail('should not ask for a token'))
@@ -132,7 +142,7 @@ def test_invalid_questions_never_reach_github(monkeypatch, name, params):
 
 @pytest.mark.parametrize('name, params', [
     ('report', {'user': 'krish'}), ('badges', {'user': 'krish'}), ('coauthor', {'user': 'krish'}),
-    ('pull', {'repo': 'o/r', 'number': '7'}), ('repository', {'repo': 'o/r'}),
+    ('pull', {'repo': 'o/r', 'number': '7'}), ('issue', {'repo': 'o/r', 'number': '5'}), ('repository', {'repo': 'o/r'}),
 ])
 @pytest.mark.parametrize('github, status', [
     (FakeGitHub(), 200),

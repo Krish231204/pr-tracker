@@ -67,14 +67,15 @@ export function Medal({ badge, size = 72, ring = false }) {
   );
 }
 
-export function PullRow({ pull, avatar, fresh }) {
+// A pull request or an issue in a list.
+export function PullRow({ pull, avatar, fresh, view = 'pull' }) {
   return (
     <li>
-      <Link className="row" to={{ view: 'pull', repo: pull.repository, number: pull.number }}>
+      <Link className="row" to={{ view, repo: pull.repository, number: pull.number }}>
         <Avatar src={avatar} size={36} square />
         <span className="row-text">
           <span className="row-title"><Title text={pull.title} />{fresh && <em className="tag">New</em>}</span>
-          <span className="row-more">{pull.repository} #{pull.number}</span>
+          <span className="row-more">{pull.repository} {view === 'issue' && 'issue '}#{pull.number}</span>
           <span className="row-step">{describeStep(pull)}</span>
         </span>
         <span className="row-days">{pull.days === 0 ? 'today' : plural(pull.days, 'day')}</span>
