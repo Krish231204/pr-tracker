@@ -4,6 +4,7 @@ import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import DOMPurify from 'dompurify';
 import { useMemo, useState } from 'react';
 import { Link } from './address.jsx';
+import { reached } from './badges.js';
 import { describeStep, plural, timeAgo } from './phrases.js';
 
 export function Avatar({ src, size = 24, square = false }) {
@@ -50,7 +51,7 @@ export function Title({ text }) {
 // A GitHub achievement, with a ring that shows how far away the next one is.
 export function Medal({ badge, size = 72, ring = false }) {
   const [broken, setBroken] = useState(false);
-  const share = ring && badge.next && badge.count !== null ? Math.min(badge.count / badge.next, 1) : null;
+  const share = ring && badge.next && badge.count !== null ? Math.min(reached(badge) / badge.next, 1) : null;
   const classes = ['medal', ring && 'ringed', !badge.earned && 'missing'].filter(Boolean).join(' ');
   return (
     <span className={classes} style={{ width: size, height: size }}>

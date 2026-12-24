@@ -16,6 +16,7 @@ Enter a GitHub username, and see:
 - **What a repository asks for.** The rules in its contributing guide and pull request form (open an issue first, tests, use of
   AI tools, ...), how fast it merges work from outside, and what is being worked on now. This works for any public repository.
 - **Which badge comes next.** The GitHub achievements on the profile, how far away the next ones are, and what to do for them.
+  A small form makes the `Co-authored-by` line that shared work needs.
 
 There is no login. The page only shows public data. What it remembers (your name, your last visit, what you set aside) stays
 in your browser.
@@ -91,6 +92,10 @@ Some details are easy to get wrong:
 - The rules of a repository are found by looking for typical sentences. Some are missed, so read the guide as well.
 - GitHub's API doesn't include achievements, so they are read from the public profile page. GitHub doesn't publish what they
   need either; the numbers are the ones that people have worked out.
+- GitHub also counts private work for achievements, but the web page can't see it. If a badge proves more than the public
+  numbers, the page says "at least".
+- Shared work is looked up in the latest 100 merged pull requests of a user, and in the latest 100 of other people that the
+  user reviewed, commented on or was mentioned in.
 
 ## Development
 

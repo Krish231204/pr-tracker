@@ -1,6 +1,6 @@
 import pytest
 
-from pr_tracker.badges import get_badges, parse_profile, read_profile
+from pr_tracker.badges import get_badges, is_coauthored, parse_profile, read_profile
 
 PROFILE = '''
 <a href="/ana?achievement=pull-shark&amp;tab=achievements"><img src="https://github.githubassets.com/assets/pull-shark-bronze-1.png"
@@ -13,6 +13,32 @@ PROFILE = '''
 <span class="Label">x9</span>
 <a href="/ana"><img alt="Achievement: Not a link to one"></a>
 '''
+
+
+def commit(*logins):
+    return {'authors': {'totalCount': len(logins), 'nodes': [{'user': login and {'login': login}} for login in logins]}}
+
+
+def merged_with(*logins, squash=(), at='2026-12-01T00:00:00Z'):
+    return {'mergedAt': at, 'mergeCommit': commit(*squash) if squash else None, 'commits': {'nodes': [{'commit': commit(*logins)}]}}
+
+
+@pytest.mark.parametrize('pull, counts', [
+    (merged_with('ana', 'bob'), True),  # merged without a squash
+    (merged_with('ana', squash=('ana', 'bob')), True),
+    (merged_with('bob', 'Ana', squash=('bob',)), True),  # opened by someone else
+    (merged_with('ana', None), True),  # the co-author's email belongs to no account
+    (merged_with('ana'), False),
+    (merged_with('bob', 'cy'), False),
+])
+def test_coauthored(pull, counts):
+    assert is_coauthored(pull, 'ana') == counts
+
+
+def test_a_badge_proves_more_than_the_public_numbers():
+    sharks = [get_badges(parse_profile(PROFILE), {'pull-shark': count})[0] for count in (0, 31)]
+    assert [(shark['count'], shark['least'], shark['next']) for shark in sharks] == [(0, 16, 128), (31, 16, 128)]
+    assert get_badges(None, {'pull-shark': 0})[0]['least'] == 0
 
 
 def test_profile_page():

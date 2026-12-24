@@ -5,12 +5,12 @@ import re
 import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import parse_qs
 
-from .badges import get_badges, read_profile
+from .badges import get_badges, is_coauthored, read_profile
 from .details import activity, describe_pull, describe_repository, person
 from .github import GitHub, GitHubError, find_token
 from .report import sort_open
@@ -23,9 +23,10 @@ NUMBER = re.compile(r'[1-9][0-9]{0,8}')
 # every further page of results would keep the visitor waiting for another one to three seconds
 MAX_MERGED = 200
 MAX_OPEN = 25
+MAX_AUTHORS = 100  # these take longer, because every commit is looked at
 MAX_ACTIVITY = 20
 # how long Vercel keeps a good answer, in seconds, so that repeated visits don't use up GitHub's limit
-KEEP = {'report': 300, 'badges': 900, 'pull': 120, 'repository': 1800}
+KEEP = {'report': 300, 'badges': 900, 'coauthor': 86400, 'pull': 120, 'repository': 1800}
 
 
 def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
@@ -51,7 +52,7 @@ def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[byt
 def respond(name: str, params: dict[str, str]) -> tuple[int, dict[str, Any]]:
     """Return the HTTP status and the JSON body for a question."""
     login, repository, number = (params.get(key, '') for key in ('user', 'repo', 'number'))
-    if name in {'report', 'badges'}:
+    if name in {'report', 'badges', 'coauthor'}:
         if not LOGIN.fullmatch(login):
             return 400, {'error': 'That is not a valid GitHub username.'}
         missing = f'GitHub has no user called {login}. Check the spelling.'
@@ -68,7 +69,9 @@ def respond(name: str, params: dict[str, str]) -> tuple[int, dict[str, Any]]:
         if name == 'report':
             payload = build_report(github, login, now)
         elif name == 'badges':
-            payload = build_badges(github, login)
+            payload = build_badges(github, login, now)
+        elif name == 'coauthor':
+            payload = build_coauthor(github, login)
         elif name == 'pull':
             payload = build_pull(github, repository, int(number), now)
         else:
@@ -126,21 +129,22 @@ def _to_dict(status: Status, pull: dict[str, Any], now: datetime) -> dict[str, A
             'updated': pull['updatedAt'], **status.to_dict(now)}
 
 
-def build_badges(github: GitHub, login: str) -> dict[str, Any] | None:
+def build_badges(github: GitHub, login: str, now: datetime) -> dict[str, Any] | None:
     """Collect a user's achievements and what is missing for the next ones."""
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         user_future = pool.submit(github.user, login)
         counts_future = pool.submit(github.counts, login)
-        coauthored_future = pool.submit(github.coauthored, login, MAX_MERGED)
+        merged_future = pool.submit(github.merged_anywhere, login, MAX_AUTHORS)
+        others_future = pool.submit(github.merged_for_others, login, MAX_AUTHORS)
         profile_future = pool.submit(github.profile_page, login)
         if user_future.result() is None:
             return None
         user, profile = counts_future.result(), profile_future.result()
-        coauthored, merged = coauthored_future.result()
+        (merged, merged_total), others = merged_future.result(), others_future.result()
     starred = next(iter(user['repositories']['nodes']), None)
     numbers = {
-        'pull-shark': merged,
-        'pair-extraordinaire': coauthored,
+        'pull-shark': merged_total,
+        'pair-extraordinaire': sum(is_coauthored(pull, login) for pull in [*merged, *others]),
         'galaxy-brain': user['repositoryDiscussionComments']['totalCount'],
         'starstruck': starred['stargazerCount'] if starred else 0,
     }
@@ -148,9 +152,24 @@ def build_badges(github: GitHub, login: str) -> dict[str, Any] | None:
     return {
         'readable': earned is not None,
         'badges': get_badges(earned, numbers),
-        'top_repository': starred and starred['nameWithOwner'],
+        'pulls': {
+            'own': user['own'],
+            'open': user['open'],
+            'recent': sum(parse_time(pull['mergedAt']) > now - timedelta(days=30) for pull in merged),
+        },
+        'top_repository': starred['nameWithOwner'] if starred and starred['stargazerCount'] else None,
         'developer_program': user['isDeveloperProgramMember'],
     }
+
+
+def build_coauthor(github: GitHub, login: str) -> dict[str, Any] | None:
+    """Write the line that names a user as the co-author of a commit."""
+    if (user := github.user(login)) is None:
+        return None
+    name = re.sub(r'[<>\r\n]', '', user['name'] or '').strip() or user['login']
+    # GitHub gives this address to everyone, so nobody has to tell their real one
+    email = f'{user["databaseId"]}+{user["login"]}@users.noreply.github.com'
+    return {'login': user['login'], 'avatar': user['avatarUrl'], 'line': f'Co-authored-by: {name} <{email}>'}
 
 
 def build_pull(github: GitHub, repository: str, number: int, now: datetime) -> dict[str, Any] | None:

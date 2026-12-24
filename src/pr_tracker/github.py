@@ -12,7 +12,7 @@ API_URL = 'https://api.github.com/graphql'
 
 VIEWER_QUERY = 'query { viewer { login } }'
 
-USER_QUERY = 'query($login: String!) { user(login: $login) { login name avatarUrl(size: 160) } }'
+USER_QUERY = 'query($login: String!) { user(login: $login) { login name databaseId avatarUrl(size: 160) } }'
 
 MERGED_QUERY = '''
 query($q: String!, $after: String) {
@@ -177,7 +177,9 @@ query($owner: String!, $name: String!) {
 OPEN_COUNT_QUERY = 'query($q: String!) { search(query: $q, type: ISSUE) { issueCount } }'
 
 COUNTS_QUERY = '''
-query($login: String!) {
+query($login: String!, $own: String!, $open: String!) {
+  own: search(query: $own, type: ISSUE) { issueCount }
+  open: search(query: $open, type: ISSUE) { issueCount }
   user(login: $login) {
     isDeveloperProgramMember
     repositoryDiscussionComments(onlyAnswers: true) { totalCount }
@@ -189,14 +191,21 @@ query($login: String!) {
 }
 '''
 
-COAUTHORED_QUERY = '''
+AUTHORS_QUERY = '''
 query($q: String!, $after: String) {
   search(query: $q, type: ISSUE, first: 100, after: $after) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { mergeCommit { authors { totalCount } } } }
+    nodes {
+      ... on PullRequest {
+        mergedAt
+        mergeCommit { ...Authors }
+        commits(last: 10) { nodes { commit { ...Authors } } }
+      }
+    }
   }
 }
+fragment Authors on Commit { authors(first: 5) { totalCount nodes { user { login } } } }
 '''
 
 
@@ -350,12 +359,18 @@ class GitHub:
 
     def counts(self, login: str) -> dict[str, Any]:
         """Return the numbers behind a user's achievements."""
-        return self.query(COUNTS_QUERY, login=login)['user']
+        public = ' is:public' if self._public_only else ''
+        data = self.query(COUNTS_QUERY, login=login, own=f'is:pr is:merged author:{login} user:{login}{public}',
+                          open=f'is:pr is:open author:{login}{public}')
+        return {**data['user'], 'own': data['own']['issueCount'], 'open': data['open']['issueCount']}
 
-    def coauthored(self, login: str, limit: int) -> tuple[int, int]:
-        """Return how many of the latest merged pull requests have more than one author, and how many are merged."""
-        pulls, total = self._find(COAUTHORED_QUERY, f'is:merged author:{login} sort:created-desc', limit)
-        return sum((pull['mergeCommit'] or {'authors': {'totalCount': 0}})['authors']['totalCount'] > 1 for pull in pulls), total
+    def merged_anywhere(self, login: str, limit: int) -> tuple[list[dict[str, Any]], int]:
+        """Return the latest merged pull requests of a user, also in own repositories, and their total number."""
+        return self._find(AUTHORS_QUERY, f'is:merged author:{login} sort:created-desc', limit)
+
+    def merged_for_others(self, login: str, limit: int) -> list[dict[str, Any]]:
+        """Return the latest merged pull requests that someone else opened and the user took part in."""
+        return self._find(AUTHORS_QUERY, f'is:merged involves:{login} -author:{login} sort:created-desc', limit)[0]
 
     def profile_page(self, login: str) -> str | None:
         """Return the public profile page, the only place that lists achievements, or ``None`` if it is not available."""

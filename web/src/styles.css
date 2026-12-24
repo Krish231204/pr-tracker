@@ -137,9 +137,14 @@ footer { width: var(--width); margin: 0 auto; padding: 1.5rem 0 2rem; border-top
 .targets h2 { font-size: 1.5rem; margin-bottom: 1.5rem; }
 .targets > ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: 2.5rem 3.5rem; }
 .target { display: flex; gap: 1.4rem; align-items: start; }
+.target > div { flex: 1; min-width: 0; }
 .target-count { font-weight: 600; margin-bottom: 0.5rem; }
 .target li { color: var(--soft); }
 .target li + li { margin-top: 0.35rem; }
+.coauthor { margin-top: 1rem; max-width: 26rem; }
+.coauthor .wrong { margin-top: 0.5rem; }
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 0.75rem; padding: 0.7rem 0.8rem; border-radius: var(--control); background: var(--tint); }
+.line code { flex: 1; min-width: 12rem; overflow-wrap: anywhere; user-select: all; }
 .note { margin-top: 2.5rem; color: var(--soft); max-width: 65ch; }
 .narrow { margin-top: 3rem; max-width: 65ch; }
 .narrow h2 { margin-bottom: 0.4rem; }
@@ -275,5 +280,7 @@ details summary { margin: 1rem 0 0.75rem; }
   .row > svg { display: none; }
   .rules > div { grid-template-columns: minmax(0, 1fr); }
   .target { gap: 1rem; }
+  .coauthor .field { flex-wrap: wrap; }
+  .coauthor .field input { flex-basis: 100%; }
   .cabinet { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

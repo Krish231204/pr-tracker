@@ -80,6 +80,15 @@ def test_private_repositories_stay_private(answers):
     assert web.repository('o/r') is None
 
 
+def test_counts_leave_out_private_work(answers):
+    queue, requests = answers
+    queue.append({'data': {'user': {'isDeveloperProgramMember': False}, 'own': {'issueCount': 9}, 'open': {'issueCount': 7}}})
+    assert GitHub('secret', public_only=True).counts('krish') == {'isDeveloperProgramMember': False, 'own': 9, 'open': 7}
+    sent = json.loads(requests[0].data)['variables']
+    assert sent == {'login': 'krish', 'own': 'is:pr is:merged author:krish user:krish is:public',
+                    'open': 'is:pr is:open author:krish is:public'}
+
+
 def test_missing_repository(answers):
     answers[0].append({'data': {'repository': None}, 'errors': [{'type': 'NOT_FOUND', 'message': 'Could not resolve'}]})
     assert GitHub('secret').pull('o/r', 7) is None

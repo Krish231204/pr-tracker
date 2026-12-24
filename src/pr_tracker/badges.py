@@ -81,6 +81,16 @@ def read_profile(profile: str | None, counts: dict[str, int]) -> dict[str, dict[
     return found
 
 
+def is_coauthored(pull: dict[str, Any], login: str) -> bool:
+    """Whether a merged pull request has a commit that the user wrote together with someone."""
+    commits = [node['commit'] for node in pull['commits']['nodes']]
+    if pull['mergeCommit']:  # after a squash, only this one may name everybody
+        commits.append(pull['mergeCommit'])
+    return any(commit['authors']['totalCount'] > 1 and login.lower() in {
+        author['user']['login'].lower() for author in commit['authors']['nodes'] if author['user']
+    } for commit in commits)
+
+
 def get_badges(earned: dict[str, dict[str, Any]] | None, counts: dict[str, int]) -> list[dict[str, Any]]:
     """Combine what the profile shows with the numbers."""
     result = [_describe(badge, earned, counts.get(badge.key)) for badge in BADGES]
@@ -88,7 +98,7 @@ def get_badges(earned: dict[str, dict[str, Any]] | None, counts: dict[str, int])
     for key, found in (earned or {}).items():
         if key not in known:  # e.g. the Arctic Code Vault, which can't be earned any more
             result.append({'key': key, 'name': found['name'], 'image': found['image'], 'earned': True,
-                           'tier': found['tier'], 'tiers': 1, 'count': None, 'next': None})
+                           'tier': found['tier'], 'tiers': 1, 'count': None, 'least': 0, 'next': None})
     return result
 
 
@@ -102,7 +112,8 @@ def _describe(badge: Badge, earned: dict[str, dict[str, Any]] | None, count: int
         'earned': None if earned is None else found is not None,
         'tier': tier,
         'tiers': len(badge.tiers),
-        'count': count,
+        'count': count,  # only what is public
+        'least': badge.tiers[min(tier, len(badge.tiers)) - 1] if tier else 0,  # what the badge proves; private work counts as well
         'next': _next_threshold(badge.tiers, tier, count if earned is None else None),
     }
 

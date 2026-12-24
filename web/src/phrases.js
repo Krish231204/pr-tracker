@@ -1,5 +1,8 @@
 // All sentences that depend on the data.
 
+// People also enter @name or paste the address of a profile.
+export const readName = (text) => text.trim().replace(/^@/, '').replace(/^https?:\/\/github\.com\//, '').replace(/\/$/, '');
+
 export const plural = (count, word, words = `${word}s`) => `${count.toLocaleString('en')} ${count === 1 ? word : words}`;
 
 export function listNames(people, teams = []) {

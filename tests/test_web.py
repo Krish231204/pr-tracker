@@ -8,12 +8,12 @@ import pytest
 from pr_tracker import web
 from pr_tracker.github import GitHubError
 
-from .test_badges import PROFILE
+from .test_badges import PROFILE, merged_with
 from .test_details import face, make_details, make_repository, said
 from .test_status import make_pr
 
 NOW = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
-USER = {'login': 'krish', 'name': None, 'avatarUrl': 'https://avatars.example/1'}
+USER = {'login': 'krish', 'name': None, 'databaseId': 42, 'avatarUrl': 'https://avatars.example/1'}
 
 
 def listed(repository='o/r', number=7, said_last=(), **options):
@@ -24,7 +24,8 @@ def listed(repository='o/r', number=7, said_last=(), **options):
 
 
 class FakeGitHub:
-    def __init__(self, user=USER, error=None, open_pulls=(), page=PROFILE, found=True):
+    def __init__(self, user=USER, error=None, open_pulls=(), page=PROFILE, found=True, stars=0):
+        self._stars = stars
         self._user, self._error, self._open, self._page, self._found = user, error, open_pulls, page, found
 
     def user(self, login):
@@ -41,10 +42,14 @@ class FakeGitHub:
         return list(self._open), len(self._open)
 
     def counts(self, login):
-        return {'isDeveloperProgramMember': True, 'repositoryDiscussionComments': {'totalCount': 1}, 'repositories': {'nodes': []}}
+        return {'isDeveloperProgramMember': True, 'repositoryDiscussionComments': {'totalCount': 1}, 'own': 9, 'open': 7,
+                'repositories': {'nodes': [{'nameWithOwner': 'krish/tool', 'stargazerCount': self._stars}]}}
 
-    def coauthored(self, login, limit):
-        return 3, 31
+    def merged_anywhere(self, login, limit):
+        return [merged_with('krish'), merged_with('krish', 'ann'), merged_with('krish', 'ann', at='2026-10-01T00:00:00Z')], 31
+
+    def merged_for_others(self, login, limit):
+        return [merged_with('ann', 'krish'), merged_with('ann', 'bob')]
 
     def profile_page(self, login):
         return self._page
@@ -98,17 +103,25 @@ def test_report_knows_when_all_places_are_used():
 
 
 def test_badges():
-    badges = web.build_badges(FakeGitHub(), 'krish')
+    badges = web.build_badges(FakeGitHub(), 'krish', NOW)
     counts = {badge['key']: badge['count'] for badge in badges['badges']}
     assert (badges['readable'], badges['developer_program'], badges['top_repository']) == (True, True, None)
     assert counts == {'pull-shark': 31, 'pair-extraordinaire': 3, 'galaxy-brain': 1, 'starstruck': 0,
                       'quickdraw': None, 'yolo': None, 'public-sponsor': None, 'mars-2020-contributor': None}
-    assert web.build_badges(FakeGitHub(page=None), 'krish')['readable'] is False
+    assert badges['pulls'] == {'own': 9, 'open': 7, 'recent': 2}
+    assert web.build_badges(FakeGitHub(page=None), 'krish', NOW)['readable'] is False
+    assert web.build_badges(FakeGitHub(stars=3), 'krish', NOW)['top_repository'] == 'krish/tool'
+
+
+@pytest.mark.parametrize('name, written', [(None, 'krish'), ('Krish G', 'Krish G'), ('<Kri\nsh>', 'Krish'), ('<>', 'krish')])
+def test_coauthor_line(name, written):
+    line = web.build_coauthor(FakeGitHub(user={**USER, 'name': name}), 'KRISH')['line']
+    assert line == f'Co-authored-by: {written} <42+krish@users.noreply.github.com>'
 
 
 @pytest.mark.parametrize('name, params', [
     *(('report', {'user': login}) for login in ('', 'a b', 'krish repo:x/y', '"x"', 'a' * 40)),
-    ('badges', {'user': '../settings'}),
+    ('badges', {'user': '../settings'}), ('coauthor', {'user': 'krish <x>'}),
     *(('repository', {'repo': repo}) for repo in ('', 'nicegui', 'a/b/c', 'a/b?x=1', 'a/"b"')),
     *(('pull', {'repo': 'o/r', 'number': number}) for number in ('', '0', '-1', '1e5', '9' * 10)),
 ])
@@ -118,7 +131,7 @@ def test_invalid_questions_never_reach_github(monkeypatch, name, params):
 
 
 @pytest.mark.parametrize('name, params', [
-    ('report', {'user': 'krish'}), ('badges', {'user': 'krish'}),
+    ('report', {'user': 'krish'}), ('badges', {'user': 'krish'}), ('coauthor', {'user': 'krish'}),
     ('pull', {'repo': 'o/r', 'number': '7'}), ('repository', {'repo': 'o/r'}),
 ])
 @pytest.mark.parametrize('github, status', [

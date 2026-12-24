@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import { Link, useAddress } from './address.jsx';
+import { readName } from './phrases.js';
 import { remember } from './storage.js';
 
 export const EXAMPLE = 'Krish231204';
@@ -10,7 +11,7 @@ export function UserForm({ label, button, own = false }) {
   const id = useId();
   function onSubmit(event) {
     event.preventDefault();
-    const user = value.trim().replace(/^@/, '').replace(/^https?:\/\/github\.com\//, '').replace(/\/$/, '');
+    const user = readName(value);
     if (!user) return;
     if (own) remember('user', user);
     go({ user, view: 'overview' });
